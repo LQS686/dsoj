@@ -257,7 +257,8 @@ export async function buildClassAssignmentDetail(
           : null,
       })),
       classId: assignment.classId,
-      memberProgress,
+      // 学生端不需要全班进度（且属于他人数据），只有能看统计的角色才返回
+      memberProgress: canViewAllSubmissions ? memberProgress : [],
       createdAt: assignment.createdAt,
       createdBy: assignment.createdBy,
     },

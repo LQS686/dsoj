@@ -32,7 +32,8 @@ export const GET = withApi.auth(async (_req, ctx, { user }) => {
     memberPermissions
   )
   if (!detail) throw404('作业不存在')
-  return ok(detail)
+  // 顺手返回查看者角色/权限：前端不必再拉全班成员列表来推算自己的角色
+  return ok({ ...detail, viewerRole: memberRole, viewerPermissions: memberPermissions })
 })
 
 export const PUT = withApi.auth(async (req, ctx, { user }) => {

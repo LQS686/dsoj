@@ -173,6 +173,8 @@ export default function AssignmentDetailPage() {
     []
   )
   const [classMembers, setClassMembers] = useState<ClassMember[]>([])
+  // 查看者在本班的权限位（详情接口顺带返回，避免为了算权限再拉全班成员）
+  const [viewerPermissions, setViewerPermissions] = useState<Record<string, boolean>>({})
   const [userRole, setUserRole] = useState<string>('student')
   const [editOpen, setEditOpen] = useState(false)
 
@@ -241,6 +243,13 @@ export default function AssignmentDetailPage() {
         setAllObjectiveSubmissions(
           Array.isArray(data.data.allObjectiveSubmissions) ? data.data.allObjectiveSubmissions : []
         )
+        // 角色/权限随详情返回：学生端不需要再拉 /members
+        if (data.data.viewerRole) {
+          setUserRole(normalizeClassRoleToApi(data.data.viewerRole as string))
+        }
+        setViewerPermissions(
+          (data.data.viewerPermissions as Record<string, boolean> | undefined) || {}
+        )
       } else {
         setError(data.error || '获取作业失败')
       }
@@ -267,8 +276,16 @@ export default function AssignmentDetailPage() {
 
   useDeferredEffect(() => {
     void fetchAssignment()
+  }, [fetchAssignment])
+
+  // 只有能看完成情况（班级管理员 / canViewStats）才需要全班成员列表；
+  // 学生端跳过这次请求，少一次串行等待。
+  useDeferredEffect(() => {
+    if (!assignment) return
+    const canViewStats = isClassAdminApiRole(userRole) || viewerPermissions.canViewStats === true
+    if (!canViewStats) return
     void fetchClassMembers()
-  }, [fetchAssignment, fetchClassMembers])
+  }, [assignment, userRole, viewerPermissions, fetchClassMembers])
 
   const fetchProblemDetail = useCallback(async (problemId: string) => {
     try {
@@ -491,17 +508,7 @@ export default function AssignmentDetailPage() {
    * 避免站内教师以学生身份加入班级时误显按钮 → 后端 403） */
   const canManageAssignment = isClassAdminApiRole(userRole)
   // 完成情况可见性：班级 admin 恒可见；被授予 canViewStats 权限位的成员也可见
-  const canViewCompletion =
-    canManageAssignment ||
-    (() => {
-      const me = (Array.isArray(classMembers) ? classMembers : []).find(
-        (m: ClassMember) => m.userId === user?.id
-      )
-      return (
-        (me as { permissions?: { canViewStats?: boolean } } | undefined)?.permissions
-          ?.canViewStats === true
-      )
-    })()
+  const canViewCompletion = canManageAssignment || viewerPermissions.canViewStats === true
   const isAdminOrOwner = canViewCompletion
 
   if (loading) {
