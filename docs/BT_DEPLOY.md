@@ -657,13 +657,16 @@ sudo bash scripts/bt-deploy.sh --image <ref> --yes
 
 ### 故障排查
 
-| 现象                                       | 原因                                         | 处理                                                          |
-| ------------------------------------------ | -------------------------------------------- | ------------------------------------------------------------- |
-| `镜像拉取失败`                             | 私有包未登录 / 国内拉 ghcr.io 超时           | `docker login` 对应仓库；或切 ACR/TCR（改 Variable + Secret） |
-| `镜像拉取 401/403`（ACR）                  | 未登录、固定密码错、或命名空间/仓库名拼错    | 服务器 `docker login <控制台仓库地址的 host>` 后重试          |
-| 部署脚本告警「镜像前端地址与 .env 不一致」 | CI 的 `FRONTEND_URL` 与服务器不同            | 改 GitHub Variable → 重跑 Release Image → 再部署              |
-| Release Image 在「计算镜像名与标签」就红   | 未配置 `FRONTEND_URL` 变量（脚本 fail-fast） | 补上 Variable 后手动 Run workflow                             |
-| 容器起不来 / 健康检查失败                  | 镜像架构不符、或迁移失败                     | 看 `docker compose logs app`；回滚到上一个 sha tag            |
+| 现象                                                                  | 原因                                                     | 处理                                                                        |
+| --------------------------------------------------------------------- | -------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `镜像拉取失败`                                                        | 私有包未登录 / 国内拉 ghcr.io 超时                       | `docker login` 对应仓库；或切 ACR/TCR（改 Variable + Secret）               |
+| `镜像拉取 401/403`（ACR）                                             | 未登录、固定密码错、或命名空间/仓库名拼错                | 服务器 `docker login <控制台仓库地址的 host>` 后重试                        |
+| 推送报 `unknown manifest class for application/vnd.oci.empty.v1+json` | buildx 默认附加 provenance/SBOM 证明清单，ACR 个人版不认 | 已在 `release.yml` 设 `provenance: false` / `sbom: false`，勿删             |
+| 推送报 `repository does not exist`                                    | `IMAGE_NAME` 与 ACR 仓库名不一致                         | 设 `IMAGE_NAME=<仓库名>`，或改 ACR 仓库名                                   |
+| 推送报 `.../dsoj/dsoj/dsoj/dsoj` 路径重复                             | `REGISTRY` 里带了命名空间/仓库名                         | `REGISTRY` 只填域名，命名空间/仓库名分别用 `IMAGE_NAMESPACE` / `IMAGE_NAME` |
+| 部署脚本告警「镜像前端地址与 .env 不一致」                            | CI 的 `FRONTEND_URL` 与服务器不同                        | 改 GitHub Variable → 重跑 Release Image → 再部署                            |
+| Release Image 在「计算镜像名与标签」就红                              | 未配置 `FRONTEND_URL` 变量（脚本 fail-fast）             | 补上 Variable 后手动 Run workflow                                           |
+| 容器起不来 / 健康检查失败                                             | 镜像架构不符、或迁移失败                                 | 看 `docker compose logs app`；回滚到上一个 sha tag                          |
 
 ### 与源码构建的关系
 
