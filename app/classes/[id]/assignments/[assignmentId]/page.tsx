@@ -287,12 +287,22 @@ export default function AssignmentDetailPage() {
     void fetchClassMembers()
   }, [assignment, userRole, viewerPermissions, fetchClassMembers])
 
+  // 题面在同一作业内反复切换时不重复请求（题面内容本身不随时间变化）
+  const problemDetailCacheRef = useRef(new Map<string, unknown>())
+
   const fetchProblemDetail = useCallback(async (problemId: string) => {
+    const cached = problemDetailCacheRef.current.get(problemId)
+    if (cached) {
+      setProblemDetail(cached as never)
+      setProblemLoading(false)
+      return
+    }
     try {
       setProblemLoading(true)
       const response = await fetchWithCookie(`/api/problems/${problemId}`)
       const data = await response.json()
       if (data.success) {
+        problemDetailCacheRef.current.set(problemId, data.data)
         setProblemDetail(data.data)
       } else {
         setProblemDetail(null)
