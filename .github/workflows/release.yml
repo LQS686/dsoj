@@ -175,6 +175,12 @@ jobs:
           context: .
           push: true
           platforms: linux/amd64
+          # 关闭 provenance/SBOM 证明（默认开启）：buildx 会额外生成一个
+          # application/vnd.oci.empty.v1+json 的 attestation 清单，
+          # 阿里云 ACR 个人版等仓库不认这种 manifest，直接报
+          # 「denied: unknown manifest class for application/vnd.oci.empty.v1+json」。
+          provenance: false
+          sbom: false
           # 前端地址在构建期固化，必须与服务器一致
           build-args: |
             NEXT_PUBLIC_API_URL=${{ vars.FRONTEND_URL }}
