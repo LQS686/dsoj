@@ -37,7 +37,7 @@ export interface ProblemTimerProps {
 
 const TICK_MS = 1000
 const SAVE_MS = 5_000
-const SYNC_MS = 5_000
+const SYNC_MS = 60_000
 const AC_POLL_MS = 3_000
 
 interface Snapshot {
