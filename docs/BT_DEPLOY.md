@@ -18,7 +18,10 @@
 
 ---
 
-## 一键流程（推荐）
+## 一键流程（首次部署 / 源码构建）
+
+> **日常升级不要走本节**：生产发布请用 [《生产发布：GitHub Actions 构建 + 服务器只拉取（已验证，推荐）》](#生产发布github-actions-构建--服务器只拉取已验证推荐)。
+> 本节保留给**首次部署**、或没有 GitHub / Actions 不可用时的**源码构建**路径（已带构建资源守卫与垃圾回收）。
 
 ### 1. 安装 Docker
 
@@ -122,6 +125,17 @@ curl -sf http://127.0.0.1:3000/api/health/db && echo DB_OK
 ## 升级 / 切域名
 
 > 升级前建议先在后台「备份与恢复」创建一次备份（或运行 `scripts/backup-oj.sh`），再执行 `git pull`。部署脚本会先同步数据库结构，但不会自动执行 `--accept-data-loss`。
+
+**日常升级（推荐，服务器零构建）**：
+
+```bash
+cd /www/wwwroot/dashan-oj
+sudo git pull --ff-only
+# 从 GitHub Release Image 的 Summary 里复制镜像地址
+sudo bash scripts/bt-deploy.sh --image <registry>/<ns>/dashan-oj:sha-xxxxxxx --yes
+```
+
+**源码构建（保底路径）**：
 
 ```bash
 cd /www/wwwroot/dashan-oj
@@ -513,60 +527,94 @@ sudo bash scripts/bt-deploy.sh --yes --no-build
 1. 每次部署后看一眼 `docker system df`（脚本已自动打印）。
 2. 备份保留天数别设太大：`BACKUP_KEEP_DAYS`（默认 7）与 `BACKUP_KEEP_COUNT`（默认 7）。
 3. `scripts/oj-watchdog.sh` 已在内存/磁盘告急时自愈清理，可与本机制共存；它管「事后清理」，本机制管「事前拦截」。
-4. 长期最优解仍是**在 CI/本地构建镜像、服务器只 `docker pull`**：服务器不再承担构建内存与缓存开销，假死风险从根上消失。仓库已自带 `.github/workflows/release.yml`，配置见下一节。
+4. **已落地**：构建搬到 GitHub Actions，服务器只 `docker pull`（不承担构建内存与缓存开销，假死风险从根上消失）。这是当前推荐的生产发布方式，见下一节。
 
 ---
 
-## 在 GitHub Actions 构建镜像（服务器只拉取）
+## 生产发布：GitHub Actions 构建 + 服务器只拉取（已验证，推荐）
 
-Gitee 侧配置了「仓库镜像」后（Gitee → GitHub 自动同步），把构建交给 GitHub Actions 即可：
-**服务器不再执行 `docker build`**，只 `docker pull` 一个已经构建好的镜像，4G 内存 / 40G 盘的机器不会再被 `next build` 拖死。
+> **结论（2026-12 实测，已投产）**：这条链路可行且是当前推荐路径。
+> 证据：GitHub 上 `CI`（verify）与 `Release Image #1` 全部通过（构建+推送 4m21s），
+> 服务器执行 `bt-deploy.sh --image <ref>` 部署成功；**此后服务器不再执行 `docker build`**。
+>
+> 为什么必须这样：`docker build` 不受 compose `mem_limit` 约束，4G 内存机器跑 `next build`
+> 时峰值可达数 GB，reclaim 不动就进入 swap 抖动——sshd / nginx / 宝塔面板全部无响应，
+> 且不触发 OOM killer，只能强制重启（详见《部署资源保护》）。把构建移到 GitHub 后，
+> 服务器只 `docker pull`，没有构建内存峰值，也不产生 BuildKit 缓存（40G 小盘友好）。
 
-### 一次性配置（GitHub 仓库 → Settings → Secrets and variables → Actions）
-
-| 类型     | 名称                | 必填 | 说明                                                                                             |
-| -------- | ------------------- | ---- | ------------------------------------------------------------------------------------------------ |
-| Variable | `FRONTEND_URL`      | ✅   | 例如 `https://dsoj.run`。**`NEXT_PUBLIC_*` 在构建期固化进前端 JS，必须与服务器 `.env` 完全一致** |
-| Variable | `REGISTRY`          |      | 默认 `ghcr.io`；用腾讯云 TCR 填 `ccr.ccs.tencentyun.com`                                         |
-| Variable | `IMAGE_NAMESPACE`   |      | 默认 GitHub 用户名（小写）；TCR 填你的命名空间                                                   |
-| Secret   | `REGISTRY_USERNAME` |      | GHCR 可留空；TCR 填账号 ID / 子账号                                                              |
-| Secret   | `REGISTRY_PASSWORD` |      | GHCR 可留空（自动用 `GITHUB_TOKEN`）；TCR 填镜像仓库密码                                         |
-
-> GHCR 需要把仓库的 package 设为 public，或在服务器上 `docker login ghcr.io`。
-> 国内服务器拉 `ghcr.io` 常常很慢/超时，**推荐直接用腾讯云 TCR 或阿里云 ACR**（改动只有上面两个 Variable + 两个 Secret）。
-
-### 工作流做了什么（`.github/workflows/release.yml`）
-
-- 触发：push 到 `master/main`、打 `v*` tag、或手动 `workflow_dispatch`；
-- `verify` 由 `ci.yml` 负责（typecheck / lint / test / build），本工作流只做镜像；`ci.yml` 里原有的 `docker-build` 校验任务已删除（与镜像发布重复，每次 push 白烧 ~5 分钟额度），Dockerfile 变更由本工作流在 master 上验证；
-- 产出三个标签：`sha-<7位>`、`latest`、以及 git tag（打 tag 时）；
-- 镜像带 label `dsoj.frontend-url`，部署脚本会用它校验前端地址是否与服务器一致；
-- 构建缓存用 GitHub Actions Cache（`mode=min`，避免顶满 10G 配额）。
-
-### 服务器发布
+### 日常发布 SOP（三步）
 
 ```bash
+# 1) 本地推到 gitee（仓库镜像会自动同步到 GitHub，触发 Release Image）
+git push
+
+# 2) GitHub → Actions → Release Image：等它变绿
+#    Summary 页面最底部「镜像已推送」代码块里是可直接复制的第 3 步命令
+
+# 3) 服务器执行（把 <ref> 换成上一行复制的镜像地址）
 cd /www/wwwroot/dashan-oj
 sudo git pull --ff-only
-
-# 方式 A：拉取 CI 构建的镜像（推荐；不构建、不吃内存、不产缓存）
-sudo bash scripts/bt-deploy.sh --image <registry>/<namespace>/dashan-oj:sha-abc1234 --yes
-
-# 方式 B：仍在服务器源码构建（保底路径，行为与之前一致）
-sudo bash scripts/bt-deploy.sh --yes
+sudo bash scripts/bt-deploy.sh --image <ref> --yes
 ```
 
-工作流运行结束后，Summary 里会直接打印可复制的 `--image` 命令。
+服务器侧依次做：`docker pull` → `docker tag <ref> oj-platform:app` → `up -d` → `db push` + 数据迁移 → 健康检查。
+**不跑 docker build、不跑构建期资源预检、不产生 BuildKit 缓存。**
 
-### 注意
+### 回滚 SOP
 
-1. **`FRONTEND_URL` 三处必须一致**：GitHub Variable、服务器 `.env`、镜像构建参数。脚本发现镜像 label 与 `.env` 不一致会告警（不会自动改，因为改不了已构建的镜像）。
-2. **私有仓库有 Actions 额度**（免费 2000 分钟/月）；一次镜像构建约 15–25 分钟，公共仓库免费。
-3. **镜像仓库清理**：TCR/ACR 一般有保留策略，建议只保留最近 10 个 tag；GHCR 无自动清理，需手动删旧 package。
-4. **回退**：不带 `--image` 就是原来的源码构建，两条路径互不影响。
-5. 首次使用前建议在服务器手动验证网络：`docker pull <镜像地址>`，确认能拉通再跑部署脚本。
+| 场景                    | 操作                                                                                         |
+| ----------------------- | -------------------------------------------------------------------------------------------- |
+| 镜像有问题              | 用上一个 `sha-<7位>` 重跑：`bt-deploy.sh --image <上一个 sha tag> --yes`（几十秒，无需重建） |
+| 镜像拉不下来 / 仓库故障 | 回退源码构建：`sudo bash scripts/bt-deploy.sh --yes`（带资源守卫，行为与历史版本一致）       |
+| 数据库迁移导致的问题    | 迁移是幂等的；先回滚镜像，再用备份恢复数据（**升级前务必 `scripts/backup-oj.sh`**）          |
 
----
+> 建议在服务器上维护 `deploy-history.txt`：每次记录「时间 / 镜像 sha tag / 操作人」，回滚时直接抄上一条。
+> **不要用 `latest` 回滚**——`latest` 每次发布都会覆盖，回滚必须用不可变的 `sha-<7位>`。
+
+### 一次性配置（GitHub → Settings → Secrets and variables → Actions）
+
+| 类型     | 名称                | 必填 | 说明                                                                                                       |
+| -------- | ------------------- | ---- | ---------------------------------------------------------------------------------------------------------- |
+| Variable | `FRONTEND_URL`      | ✅   | 线上真实地址，如 `https://dsoj.run`。**`NEXT_PUBLIC_*` 构建期固化进前端 JS，必须与服务器 `.env` 完全一致** |
+| Variable | `REGISTRY`          |      | 默认 `ghcr.io`；用腾讯云 TCR 填 `ccr.ccs.tencentyun.com`                                                   |
+| Variable | `IMAGE_NAMESPACE`   |      | 默认 GitHub 用户名（小写）；TCR 填你的命名空间                                                             |
+| Secret   | `REGISTRY_USERNAME` |      | GHCR 可留空（用 `github.actor`）；TCR 填账号 ID / 子账号                                                   |
+| Secret   | `REGISTRY_PASSWORD` |      | GHCR 可留空（用 `GITHUB_TOKEN`）；TCR 填镜像仓库密码                                                       |
+
+- **GHCR**：零额外配置，但包默认私有 → 服务器首次需 `docker login ghcr.io`（PAT 带 `read:packages`）。
+- **腾讯云 TCR / 阿里云 ACR（国内推荐）**：拉取快且稳定；只改上表两个 Variable + 两个 Secret，工作流不用动。
+
+### 工作流行为（`.github/workflows/release.yml`）
+
+- 触发：push 到 `master/main`、打 `v*` tag、或手动 `workflow_dispatch`；同分支并发只保留最新一次（不会排队堆积）。
+- 产出标签：`sha-<7位>`、`latest`、以及 git tag（打 tag 时）。
+- 镜像 label `dsoj.frontend-url` 记录构建时固化的前端地址，部署脚本会与服务器 `.env` 比对并告警。
+- 构建缓存用 GitHub Actions Cache（`mode=min`，避免顶满 10G 配额）。
+- `ci.yml` 只做校验（typecheck / lint / test / build / compose config），**不再重复构建镜像**；Dockerfile 变更由本工作流在 master 上验证。
+
+### 硬约束（必须记住）
+
+1. **`FRONTEND_URL` 三处一致**：GitHub Variable、服务器 `.env`、镜像构建参数。只改服务器 `.env` 时，浏览器端仍会请求旧域名（脚本会告警，但改不了已构建的镜像）——必须重新跑 Release Image。
+2. **镜像只构建 `linux/amd64`**：服务器是 x86_64；换 ARM 机器需在 workflow 里加 `platforms`。
+3. **私有仓库有 Actions 额度**：免费 2000 分钟/月；一次镜像构建约 5–25 分钟（有缓存时更快），公开仓库免费。
+4. **镜像仓库要设保留策略**：TCR/ACR 建议只保留最近 10 个 tag；GHCR 无自动清理，需偶尔手动删旧 package。
+5. **服务器不再需要构建缓存**：切到镜像发布后可一次性 `docker builder prune -af` 释放几个 G。
+
+### 故障排查
+
+| 现象                                       | 原因                                         | 处理                                                     |
+| ------------------------------------------ | -------------------------------------------- | -------------------------------------------------------- |
+| `镜像拉取失败`                             | 私有包未登录 / 国内拉 ghcr.io 超时           | `docker login ghcr.io`；或切 TCR（改 Variable + Secret） |
+| 部署脚本告警「镜像前端地址与 .env 不一致」 | CI 的 `FRONTEND_URL` 与服务器不同            | 改 GitHub Variable → 重跑 Release Image → 再部署         |
+| Release Image 在「计算镜像名与标签」就红   | 未配置 `FRONTEND_URL` 变量（脚本 fail-fast） | 补上 Variable 后手动 Run workflow                        |
+| 容器起不来 / 健康检查失败                  | 镜像架构不符、或迁移失败                     | 看 `docker compose logs app`；回滚到上一个 sha tag       |
+
+### 与源码构建的关系
+
+`--image` 与源码构建是**两条并行路径**，互不影响：
+
+- **日常升级**：`--image`（推荐，服务器零构建）；
+- **首次部署 / 没有 GitHub 或 Actions 不可用**：`sudo bash scripts/bt-deploy.sh --yes`（源码构建，已带资源守卫、构建前预检与垃圾回收）。
 
 ## 评测系统架构
 

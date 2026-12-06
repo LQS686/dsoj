@@ -125,10 +125,11 @@ ENCRYPTION_KEY=
 
 **推荐（按环境选择脚本）：**
 
-| 场景        | 命令                                                                                                                                   |
-| ----------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| WSL / Linux | `docker compose up -d --build`（已有数据库）；首次部署请按下方手动流程先同步数据库                                                     |
-| 宝塔面板    | `sudo bash scripts/bt-deploy.sh https://你的域名`（自动构建、启动前同步数据库、健康检查，详见 [docs/BT_DEPLOY.md](docs/BT_DEPLOY.md)） |
+| 场景        | 命令                                                                                                                                                                                                                   |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 生产发布    | **GitHub Actions 构建镜像 → 服务器只拉取**：`sudo bash scripts/bt-deploy.sh --image <registry>/<ns>/dashan-oj:sha-xxxxxxx --yes`（服务器零构建，推荐；详见 [docs/BT_DEPLOY.md](docs/BT_DEPLOY.md) 的「生产发布」一节） |
+| WSL / Linux | `docker compose up -d --build`（已有数据库）；首次部署请按下方手动流程先同步数据库                                                                                                                                     |
+| 宝塔面板    | `sudo bash scripts/bt-deploy.sh https://你的域名`（自动构建、启动前同步数据库、健康检查，详见 [docs/BT_DEPLOY.md](docs/BT_DEPLOY.md)）                                                                                 |
 
 手动部署：
 
@@ -145,7 +146,7 @@ docker compose up -d
 docker compose logs -f app
 ```
 
-> 4G 等低配宿主请优先使用 `scripts/bt-deploy.sh`：它会自动配置 swap、限制 Node 堆并在宿主 ≤4.5G 时跳过构建期类型检查，手动 `docker compose build` 不包含这些内存保护。
+> 4G 等低配宿主的**日常升级请用镜像发布**（服务器不构建，彻底避开 `next build` 内存峰值）。只有在首次部署或 GitHub Actions 不可用时才回退源码构建：`scripts/bt-deploy.sh` 会自动配置 swap、限制 Node 堆、在宿主 ≤4.5G 时跳过构建期类型检查，并在构建期启用资源守卫；手动 `docker compose build` 不包含这些内存保护。
 
 | 服务  | 端口 | 说明                                      |
 | ----- | ---- | ----------------------------------------- |

@@ -417,3 +417,45 @@ Prisma 的 MongoDB 连接器不支持 relation filter（官方文档明确「On 
 - `tests/route-pattern.test.ts`（6 例）：ObjectId/数字段归一、固定路径不误伤、不同 id 同桶。
 - `tests/api.test.ts` 重写为「按 `API_TEST_BASE_URL` 启用、默认跳过」的真冒烟（原先硬编码 3000 且期待管理员接口匿名 200）。
 - `scripts/verify/runtime-smoke.mjs` + `run.sh`：把上述运行时验收固化成可复用脚本（15 项断言，支持 `REDIS_CLI` / `MONGO_URI` 可选断言）。
+
+---
+
+## 十三、发布链路：GitHub Actions 构建镜像（2026-12 已投产）
+
+### 13.1 为什么换掉「服务器构建」
+
+服务器 4G 内存 / 40G 盘，`docker build` 不受 compose `mem_limit` 约束：
+
+- `next build` 峰值数 GB → swap 抖动 → sshd / nginx / 宝塔面板全部无响应，且**不触发 OOM killer**，只能强制重启；
+- BuildKit 缓存与悬空镜像持续吃盘，40G 很快告急，写满后 I/O 卡死（表现同样是假死）。
+
+把构建移到 GitHub Actions 后，服务器只 `docker pull`：**没有构建内存峰值，也不产生构建缓存**。
+
+### 13.2 验证结论（已投产）
+
+| 项                                                     | 结果                                                    |
+| ------------------------------------------------------ | ------------------------------------------------------- |
+| GitHub `CI`（verify：typecheck / lint / test / build） | ✅ 通过                                                 |
+| GitHub `Release Image #1`（构建并推送）                | ✅ 通过，构建+推送 4m21s（总计 4m59s）                  |
+| 服务器 `bt-deploy.sh --image <ref>` 部署               | ✅ 成功（真实环境验证）                                 |
+| 服务器构建缓存                                         | 不再产生，可 `docker builder prune -af` 一次性回收数 GB |
+
+### 13.3 组成
+
+| 文件                                 | 作用                                                                                                                                                                                                   |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `.github/workflows/release.yml`      | push `master/main`、`v*` tag、手动触发 → 构建并推送 `sha-<7位>` / `latest` / git tag；镜像带 label `dsoj.frontend-url`；GHA 缓存 `mode=min`                                                            |
+| `scripts/bt-deploy.sh --image <ref>` | `docker pull` → `docker tag <ref> oj-platform:app` → 跳过源码构建与构建期资源预检；校验镜像 label 与 `.env` 是否一致                                                                                   |
+| `.github/workflows/ci.yml`           | 删除与发布重复的 `docker-build` 任务（每次 push 省约 5 分钟额度）；action 升级到 Node 24 版本（checkout/cache v5、setup-node v5、github-script v8、docker login v4 / setup-buildx v4 / build-push v7） |
+
+### 13.4 硬约束
+
+1. `NEXT_PUBLIC_*` **构建期固化**：GitHub 变量 `FRONTEND_URL` 必须与服务器 `.env` 一致；改域名要重跑 Release Image，只改服务器 `.env` 无效（脚本会告警）。
+2. 镜像只构建 `linux/amd64`；换 ARM 需在 workflow 加 `platforms`。
+3. 私有仓库有 Actions 额度（免费 2000 分钟/月），公开仓库免费；同分支并发只保留最新一次。
+4. 回滚必须用不可变的 `sha-<7位>` 标签，**不要用 `latest`**。
+5. 镜像仓库需设保留策略（TCR/ACR 建议留最近 10 个 tag；GHCR 需手动清理）。
+
+### 13.5 与源码构建的关系
+
+两条路径并存、互不影响：日常升级用 `--image`；首次部署或 Actions 不可用时用 `bash scripts/bt-deploy.sh --yes`（源码构建，带资源守卫、构建前预检与垃圾回收，见《部署资源保护》）。
