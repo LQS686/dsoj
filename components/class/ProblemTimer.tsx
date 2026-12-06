@@ -38,12 +38,19 @@ export interface ProblemTimerProps {
 
 const TICK_MS = 1000
 const SAVE_MS = 5_000
+const SYNC_MS = 30_000
+/** AC 后服务端冻结走判题慢路径，晚于第一条 AC 推送，收到推送后按退避重试几次 */
+const AC_RETRY_DELAYS_MS = [0, 1000, 3000, 6000, 12000]
 
 interface Snapshot {
   elapsedMs: number
   at: number
   closedAt?: number
+  v?: number
 }
+
+/** 快照格式版本：v1（无 v 字段）会给暂停的题目写无 closedAt 的快照，间隔不可信 */
+const SNAPSHOT_VERSION = 2
 
 export function formatDurationMs(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '00:00'
@@ -74,10 +81,20 @@ function readSnapshot(assignmentId: string, problemId: string): Snapshot | null 
 
 function writeSnapshot(assignmentId: string, problemId: string, snapshot: Snapshot) {
   try {
-    localStorage.setItem(storageKey(assignmentId, problemId), JSON.stringify(snapshot))
+    localStorage.setItem(
+      storageKey(assignmentId, problemId),
+      JSON.stringify({ ...snapshot, v: SNAPSHOT_VERSION })
+    )
   } catch {
     // 隐私模式/配额满：忽略，不影响计时
   }
+}
+
+/** 快照对应的累计用时：只有「本版本 + 无 closedAt」才认定为异常中断并补上间隔 */
+function snapshotElapsed(snap: Snapshot | null): number {
+  if (!snap) return 0
+  const crashed = !snap.closedAt && snap.v === SNAPSHOT_VERSION
+  return snap.elapsedMs + (crashed ? Math.max(0, Date.now() - snap.at) : 0)
 }
 
 export default function ProblemTimer({
@@ -109,9 +126,21 @@ export default function ProblemTimer({
   const currentElapsed = () =>
     baseMsRef.current + (runningRef.current ? Math.max(0, Date.now() - baseAtRef.current) : 0)
 
+  /** 停表：把「基准 + 本段经过时间」折叠进基准并返回精确用时（不折叠会导致停表后显示回退、丢时间） */
+  const stopRunning = () => {
+    const elapsed = Math.round(currentElapsed())
+    baseMsRef.current = elapsed
+    baseAtRef.current = Date.now()
+    runningRef.current = false
+    lastElapsedRef.current = Math.max(lastElapsedRef.current, elapsed)
+    return elapsed
+  }
+
   const saveLocal = (closed: boolean, elapsedOverride?: number) => {
     const now = Date.now()
-    const elapsed = Math.round(elapsedOverride ?? currentElapsed())
+    let elapsed = Math.round(elapsedOverride ?? currentElapsed())
+    // 不允许用更小的值覆盖已有存档：初始化尚未完成时切题/卸载会把存档写成 0（时间丢失）
+    elapsed = Math.max(elapsed, readSnapshot(assignmentId, problemId)?.elapsedMs ?? 0)
     lastElapsedRef.current = Math.max(lastElapsedRef.current, elapsed)
     writeSnapshot(assignmentId, problemId, {
       // 正常关闭/离开必须用「关闭瞬间」的精确值，不能等定时器：
@@ -143,8 +172,10 @@ export default function ProblemTimer({
         setDisplayMs(finalMs)
         return
       }
-      // 服务端只增不减/封顶：以返回值为新基准，本地时钟继续推进
-      baseMsRef.current = Math.max(baseMsRef.current, p.timeElapsedMs ?? elapsedMs)
+      // 服务端只增不减/封顶：以返回值为新基准，但不能低于本地已累计值
+      // （用旧基准去比会丢掉「上次基准之后」这一段，表现为回退或离线补报丢时间）
+      const local = currentElapsed()
+      baseMsRef.current = Math.max(local, p.timeElapsedMs ?? elapsedMs)
       baseAtRef.current = Date.now()
       setDisplayMs(baseMsRef.current)
     } catch (err) {
@@ -157,8 +188,13 @@ export default function ProblemTimer({
     activeRef.current = active
   }, [active])
 
-  useDeferredEffect(() => {
+  // URL 必须同步就绪：init / acHint / socket 检查都在挂载时立即发起，
+  // 放进 microtask 会让这些请求打到空地址（fetch('') 命中页面 HTML，JSON 解析失败后静默降级为纯本地计时）
+  useEffect(() => {
     urlRef.current = `/api/classes/${classId}/assignments/${assignmentId}/problems/${problemId}/timing`
+  }, [classId, assignmentId, problemId])
+
+  useDeferredEffect(() => {
     const endMs = assignmentEndTime ? new Date(assignmentEndTime).getTime() : NaN
     const isEnded = Number.isFinite(endMs) && Date.now() > endMs
     endedRef.current = isEnded
@@ -184,12 +220,10 @@ export default function ProblemTimer({
           return
         }
         const serverElapsed = p?.timeElapsedMs ?? 0
-        const snap = readSnapshot(assignmentId, problemId)
-        // closedAt 存在 = 上次关闭时记下的最终值，不再叠加间隔；否则说明页面/进程是异常中断，补上间隔
-        const localElapsed = snap
-          ? snap.elapsedMs + (snap.closedAt ? 0 : Math.max(0, Date.now() - snap.at))
-          : 0
-        baseMsRef.current = Math.max(serverElapsed, localElapsed)
+        baseMsRef.current = Math.max(
+          serverElapsed,
+          snapshotElapsed(readSnapshot(assignmentId, problemId))
+        )
         lastElapsedRef.current = baseMsRef.current
         baseAtRef.current = Date.now()
         setDisplayMs(baseMsRef.current)
@@ -197,19 +231,23 @@ export default function ProblemTimer({
         if (activeRef.current && !endedRef.current) {
           runningRef.current = true
           void report(false)
+        } else {
+          // 归一化存档：未在计时的题目必须带 closedAt，
+          // 否则下次打开会把「空闲间隔」重复累加进用时
+          saveLocal(true, baseMsRef.current)
         }
       } catch (err) {
+        if (cancelled) return
         logger.warn('ProblemTimer init failed', { err: String(err) })
         // 断网也能开始：直接用本地快照
-        const snap = readSnapshot(assignmentId, problemId)
-        baseMsRef.current = snap
-          ? snap.elapsedMs + (snap.closedAt ? 0 : Math.max(0, Date.now() - snap.at))
-          : 0
+        baseMsRef.current = snapshotElapsed(readSnapshot(assignmentId, problemId))
         baseAtRef.current = Date.now()
         setDisplayMs(baseMsRef.current)
         setLoading(false)
         if (activeRef.current) {
           runningRef.current = true
+        } else {
+          saveLocal(true, baseMsRef.current)
         }
       }
     }
@@ -232,68 +270,114 @@ export default function ProblemTimer({
   // 5s 本地存档（只保留最近一条）
   useEffect(() => {
     const id = setInterval(() => {
-      if (completedRef.current) return
+      // 只有计时进行中才存档：暂停/未选中的题目写快照会覆盖掉 closedAt，
+      // 下次打开时就把「空闲间隔」也累加进用时（用时虚高）
+      if (completedRef.current || !runningRef.current) return
       saveLocal(false)
     }, SAVE_MS)
     return () => clearInterval(id)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // 不做周期上报：只在「打开、切题、关闭、联网恢复、AC」等事件上立即同步
+  // 30s 低频上报：服务端只存不推算，AC 冻结取的是服务端已记录值，
+  // 长时间不报会让最终用时停在打开题目时的旧值
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (completedRef.current || !runningRef.current) return
+      void report(false)
+    }, SYNC_MS)
+    return () => clearInterval(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // AC 停止：直接用判题结果推送（submission:update），不再轮询。
   // - 事件里 status=AC、problemId 匹配 → 立即停表；
   // - 只有服务端确实冻结（completedAt）才停，避免把「练习提交 AC」误判为作业完成；
-  // - socket 重连时补查一次，覆盖断网期间 AC（推送丢失）的情况。
+  // - 服务端冻结在判题慢路径里完成，晚于第一条 AC 推送，所以要退避重试；
+  // - socket 重连时补查，覆盖断网期间 AC（推送丢失）的情况。
+  const acTimersRef = useRef<ReturnType<typeof setTimeout>[]>([])
+
+  const clearAcTimers = () => {
+    acTimersRef.current.forEach(clearTimeout)
+    acTimersRef.current = []
+  }
+
+  const stopIfCompleted = async () => {
+    if (completedRef.current) return
+    try {
+      const res = await fetchWithCookie(urlRef.current, { method: 'GET' })
+      const data = await res.json()
+      const p = data?.data?.progress as ProblemTimerProgress | null
+      if (!p?.completedAt || completedRef.current) return
+      const elapsedAtStop = runningRef.current
+        ? stopRunning()
+        : Math.max(lastElapsedRef.current, currentElapsed())
+      completedRef.current = true
+      finalizedRef.current = true
+      const finalMs = p.finalTimeMs ?? p.timeElapsedMs ?? elapsedAtStop
+      baseMsRef.current = finalMs
+      lastElapsedRef.current = finalMs
+      setDisplayMs(finalMs)
+      setCompleted(true)
+      saveLocal(true, finalMs)
+      void report(true, elapsedAtStop)
+    } catch {
+      // 断网：等 socket 重连或下一次上报再判断
+    }
+  }
+
+  const scheduleStopCheck = () => {
+    clearAcTimers()
+    acTimersRef.current = AC_RETRY_DELAYS_MS.map((delay) =>
+      setTimeout(() => {
+        void stopIfCompleted()
+      }, delay)
+    )
+  }
+
   useEffect(() => {
-    if (!active) return
+    if (!active) {
+      clearAcTimers()
+      return clearAcTimers
+    }
     const socket = acquireAppSocket()
 
-    const stopIfCompleted = async () => {
-      if (completedRef.current) return
-      try {
-        const res = await fetchWithCookie(urlRef.current, { method: 'GET' })
-        const data = await res.json()
-        const p = data?.data?.progress as ProblemTimerProgress | null
-        if (!p?.completedAt || completedRef.current) return
-        const elapsedAtStop = runningRef.current
-          ? currentElapsed()
-          : Math.max(lastElapsedRef.current, currentElapsed())
-        completedRef.current = true
-        finalizedRef.current = true
-        runningRef.current = false
-        const finalMs = p.finalTimeMs ?? p.timeElapsedMs ?? elapsedAtStop
-        baseMsRef.current = finalMs
-        lastElapsedRef.current = finalMs
-        setDisplayMs(finalMs)
-        setCompleted(true)
-        saveLocal(false, finalMs)
-        void report(true, elapsedAtStop)
-      } catch {
-        // 断网：等 socket 重连或下一次上报再判断
-      }
-    }
-
     const onSubmission = (data: { problemId?: string; status?: string }) => {
-      if (data?.status !== 'AC') return
-      if (data.problemId !== problemId) return
-      void stopIfCompleted()
+      if (data?.problemId !== problemId) return
+      if (data?.status === 'AC') {
+        scheduleStopCheck()
+        return
+      }
+      // 提交/评测中先把当前累计值报给服务端：AC 冻结取的是服务端已记录值，
+      // 不提前上报的话最终用时会停在打开题目时的旧值
+      if (!completedRef.current && runningRef.current) void report(false)
     }
     const onConnect = () => {
-      void stopIfCompleted()
+      scheduleStopCheck()
     }
 
     socket.on('submission:update', onSubmission)
     socket.on('connect', onConnect)
-    if (socket.connected) void stopIfCompleted()
+    if (socket.connected) scheduleStopCheck()
 
     return () => {
       socket.off('submission:update', onSubmission)
       socket.off('connect', onConnect)
+      clearAcTimers()
       releaseAppSocket()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [problemId, active])
+
+  // 提交代码时立即同步一次（AC 冻结取服务端已记录值，不能等 AC 事件）
+  useEffect(() => {
+    const onFlush = () => {
+      if (!completedRef.current && runningRef.current) void report(false)
+    }
+    window.addEventListener('dsoj:timing-flush', onFlush)
+    return () => window.removeEventListener('dsoj:timing-flush', onFlush)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   // 联网恢复：立即补报当前累计值
   useEffect(() => {
@@ -310,12 +394,11 @@ export default function ProblemTimer({
     const finalize = () => {
       if (completedRef.current || finalizedRef.current) return
       finalizedRef.current = true
-      // 先取精确用时再停表：顺序反了会丢掉「上次同步之后」的这一段；
+      // 先取精确用时再停表（stopRunning 内部会把本段折叠进基准）；
       // 已经停表（切题）则沿用最近一次精确值，避免重复 finalize 覆盖成更小值
       const elapsed = runningRef.current
-        ? currentElapsed()
+        ? stopRunning()
         : Math.max(lastElapsedRef.current, currentElapsed())
-      runningRef.current = false
       saveLocal(true, elapsed)
       queueMicrotask(() => {
         void report(true, elapsed)
@@ -344,8 +427,7 @@ export default function ProblemTimer({
         void report(false)
       })
     } else {
-      const elapsed = currentElapsed()
-      runningRef.current = false
+      const elapsed = stopRunning()
       saveLocal(true, elapsed)
       queueMicrotask(() => {
         void report(true, elapsed)
@@ -354,26 +436,15 @@ export default function ProblemTimer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active])
 
-  // AC 提示：拉一次进度，感知服务端冻结
+  // AC 提示：服务端冻结可能晚于列表刷新，退避重试几次
   useEffect(() => {
     if (!acHint || completedRef.current) return
-    void (async () => {
-      try {
-        const res = await fetchWithCookie(urlRef.current, { method: 'GET' })
-        const data = await res.json()
-        const p = data?.data?.progress as ProblemTimerProgress | null
-        if (p?.completedAt && !completedRef.current) {
-          completedRef.current = true
-          setCompleted(true)
-          const finalMs = p.finalTimeMs ?? p.timeElapsedMs ?? 0
-          baseMsRef.current = finalMs
-          setDisplayMs(finalMs)
-        }
-      } catch {
-        // 忽略
-      }
-    })()
+    scheduleStopCheck()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [acHint])
+
+  // 卸载时清理 AC 重试定时器
+  useEffect(() => () => clearAcTimers(), [])
 
   if (loading) {
     return (

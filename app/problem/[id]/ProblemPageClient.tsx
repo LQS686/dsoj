@@ -362,6 +362,11 @@ export default function ProblemPageClient({
       if (!isEpochCurrent(epoch)) return
 
       if (data.success) {
+        // 提交成功后立刻让作业计时器上报当前用时：
+        // AC 冻结读的是服务端已记录值，等到 AC 再上报就晚了（最终用时会停在旧值）
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('dsoj:timing-flush'))
+        }
         const payload = data.data
         const submissionId = payload?.submissionId
         if (!submissionId || !bindSubmission(epoch, submissionId)) return
