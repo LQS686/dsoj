@@ -674,24 +674,25 @@ Secrets:   REGISTRY_USERNAME / REGISTRY_PASSWORD                         # 必�
 
 在 16.1–16.4 的基础上，按「只在这些事件暂停」的最终规则补齐了**异常断开**的兜底：
 
-| 事件                               | 暂停方式                                         | 延迟                             |
-| ---------------------------------- | ------------------------------------------------ | -------------------------------- |
-| 切到同页另一道题（`active=false`） | 客户端显式 `pause` + `timing:unbind`             | 无                               |
-| 关闭标签 / 关闭浏览器              | `pagehide` → `timing:unbind` + keepalive `pause` | 无                               |
-| 离开作业题目页（SPA 卸载）         | 组件卸载 → `timing:unbind` + `pause`             | 无                               |
-| 作业结束                           | 服务端截到 `endTime`                             | 无                               |
-| 首次 AC                            | `finalizeTiming` 冻结                            | 无                               |
-| **断网 / 休眠 / 崩溃 / 强杀**      | 服务端 socket `disconnect` → `pause`             | Socket.IO ping 超时（约 20–45s） |
+| 事件                               | 暂停方式                                         | 延迟 |
+| ---------------------------------- | ------------------------------------------------ | ---- |
+| 切到同页另一道题（`active=false`） | 客户端显式 `pause` + `timing:unbind`             | 无   |
+| 关闭标签 / 关闭浏览器              | `pagehide` → `timing:unbind` + keepalive `pause` | 无   |
+| 离开作业题目页（SPA 卸载）         | 组件卸载 → `timing:unbind` + `pause`             | 无   |
+| 作业结束                           | 服务端截到 `endTime`                             | 无   |
+| 首次 AC                            | `finalizeTiming` 冻结                            | 无   |
+| **断网 / 休眠 / 崩溃 / 强杀**      | **不停表**：socket 断开只清理绑定，计时继续      | —    |
 
 实现要点：
 
 - `lib/class/timing-sessions.ts`：维护 `socketId ⇄ (userId, assignmentId, problemId)` 绑定；
   - `timing:bind`：登记绑定，并**暂停同一作业里其它正在计时的题**（多标签也只允许一道题在计时）；
-  - `timing:unbind` / `disconnect`：只有当**最后一个**绑定该题的 socket 消失时才 `pauseTiming`
+  - `timing:unbind`：只有当**最后一个**绑定该题的 socket 消失时才 `pauseTiming`
     （同一道题开两个标签时，关一个不会误停）；
+  - `disconnect` 只清理绑定、**不暂停计时**（见下方取舍）；
   - 纯内存注册表，进程重启后由客户端重新 bind 恢复，不影响正确性。
 - `lib/websocket/server.ts`：新增 `timing:bind` / `timing:unbind` 事件（JWT 认证 + ObjectId 校验），
-  断线时调用 `unbindAllForSocket` 结算。
+  断线时调用 `unbindAllForSocket` 清理绑定。
 - `components/class/ProblemTimer.tsx`：
   - 正常操作走显式暂停（`pagehide` + 组件卸载 + 切题），**无延迟**；
   - `pageshow`（bfcache 返回）与 socket 重连后自动 `start` + `bind`；
@@ -699,15 +700,20 @@ Secrets:   REGISTRY_USERNAME / REGISTRY_PASSWORD                         # 必�
     保证「后台写代码」时 socket 一直在线；
   - 心跳保留但只做诊断，不参与计时判断。
 
-**明确取舍**：断网期间（含离线写代码）**不计时**，恢复连接后从当前时刻继续累计；
-这样「异常断开」与「网络波动」都不需要额外判断，行为可预期。
+**明确取舍（2026-12 调整，按实际使用反馈）**：断网期间**继续计时**（页面仍开着，前端显示也在走），
+重连后服务端返回连续累计值，**不会回退到断开时刻**；只有正常关闭/切题/离页才显式暂停。
+代价是「无 `pagehide` 的强制退出（断电、强杀）」会一直算到下次打开或 AC——这与「不考虑忘记关、如实计时」的定稿一致。
 
-### 16.6 验证（socket 断线兜底）
+> 为什么改：之前断网时服务端 `pause`、前端仍在走秒，重连后服务端只给断开时刻的值，
+> 显示会「先走一段、再退回去、再重新走」——体验上像计时被吞掉。
+> 现在让「服务端计时」与「前端显示」保持同一口径：页面开着就算时间。
 
-| 用例                                   | 结果                                                                      |
-| -------------------------------------- | ------------------------------------------------------------------------- |
-| 单测 `tests/assignment-timing.test.ts` | ✅ 9 例（墙钟累计、暂停恢复、结束截断、AC 冻结/幂等）                     |
-| 单测 `tests/timing-sessions.test.ts`   | ✅ 5 例（切题暂停、同题双标签不误停、显式解绑、断线结算、重绑不重复暂停） |
-| WSL 真实 socket：bind → 断开           | ✅ `isPaused=true`，按断开时刻结算（2559ms）                              |
-| WSL 真实 socket：重连 + start + bind   | ✅ 恢复计时，累计 2559ms → 5122ms                                         |
-| 三套运行时冒烟                         | ✅ 21 + 13 + 14                                                           |
+### 16.6 验证（socket 断线后计时连续）
+
+| 用例                                   | 结果                                                                        |
+| -------------------------------------- | --------------------------------------------------------------------------- |
+| 单测 `tests/assignment-timing.test.ts` | ✅ 11 例（墙钟累计、暂停恢复、结束截断、AC 冻结/幂等、写操作返回实时值）    |
+| 单测 `tests/timing-sessions.test.ts`   | ✅ 5 例（切题暂停、同题双标签不误停、显式解绑、断线不暂停、重绑不重复暂停） |
+| WSL 真实 socket：bind → 断开           | ✅ `isPaused=false`，时间继续累计（2559ms → 5100ms）                        |
+| WSL 真实 socket：重连 + start + bind   | ✅ 不回退，累计 5100ms → 7697ms                                             |
+| 三套运行时冒烟                         | ✅ 21 + 13 + 14                                                             |

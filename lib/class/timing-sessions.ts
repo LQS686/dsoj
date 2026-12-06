@@ -145,17 +145,13 @@ export async function unbindAllForSocket(socketId: string): Promise<void> {
     const meta = sessionMeta.get(key)
     sessionMeta.delete(key)
     if (!meta) continue
-    try {
-      await pauseTiming(meta.assignmentId, meta.problemId, meta.userId)
-      logger.info('[timing] 连接断开，暂停计时', {
-        assignmentId: meta.assignmentId,
-        problemId: meta.problemId,
-      })
-    } catch (err) {
-      logger.warn('[timing] 断线暂停失败', {
-        error: err instanceof Error ? err.message : String(err),
-      })
-    }
+    // 断网/休眠/崩溃**不停表**：前端页面还开着时会继续按墙钟显示，
+    // 如果这里 pause，重连后服务端只返回断开时刻的值，显示会「回退」。
+    // 正常离开（关标签/关浏览器/切题）走显式 pause，不受影响。
+    logger.info('[timing] 连接断开，计时继续（不暂停）', {
+      assignmentId: meta.assignmentId,
+      problemId: meta.problemId,
+    })
   }
 }
 

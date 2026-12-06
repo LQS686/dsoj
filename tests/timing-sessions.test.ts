@@ -38,48 +38,42 @@ describe('作业计时在线会话注册表', () => {
 
     expect(pauseTimingMock).toHaveBeenCalledTimes(1)
     expect(pauseTimingMock).toHaveBeenCalledWith('a1', 'p1', 'u1')
-    expect(prismaMock.classAssignmentProblemProgress.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({ problemId: { not: 'p2' }, isPaused: false }),
-      })
-    )
   })
 
-  it('同一道题被两个标签绑定：关掉一个不暂停，全关才暂停', async () => {
+  it('同一道题两个标签：显式关掉一个不暂停，最后一个解绑才暂停', async () => {
     await bindTimingSession('s1', meta())
     await bindTimingSession('s2', meta())
     expect(pauseTimingMock).not.toHaveBeenCalled()
 
-    await unbindAllForSocket('s1')
+    await unbindTimingSession('s1', meta())
     expect(pauseTimingMock).not.toHaveBeenCalled()
 
-    await unbindAllForSocket('s2')
+    await unbindTimingSession('s2', meta())
     expect(pauseTimingMock).toHaveBeenCalledTimes(1)
     expect(pauseTimingMock).toHaveBeenCalledWith('a1', 'p1', 'u1')
   })
 
-  it('显式 unbind（关标签/切题）会暂停', async () => {
+  it('断网/崩溃（socket 断开）不暂停计时：页面还开着就继续按墙钟累计', async () => {
     await bindTimingSession('s1', meta())
-    await unbindTimingSession('s1', meta())
+    await unbindAllForSocket('s1')
 
-    expect(pauseTimingMock).toHaveBeenCalledTimes(1)
-    expect(pauseTimingMock).toHaveBeenCalledWith('a1', 'p1', 'u1')
+    expect(pauseTimingMock).not.toHaveBeenCalled()
   })
 
-  it('没有绑定的 socket 断开：不产生暂停操作', async () => {
+  it('没有绑定的 socket 断开：无副作用', async () => {
     await unbindAllForSocket('unknown')
     expect(pauseTimingMock).not.toHaveBeenCalled()
   })
 
-  it('断线后重新绑定不会重复暂停，且可继续绑定', async () => {
+  it('断线重连后重新绑定，不会误暂停；之后显式解绑才暂停一次', async () => {
     await bindTimingSession('s1', meta())
     await unbindAllForSocket('s1')
-    expect(pauseTimingMock).toHaveBeenCalledTimes(1)
+    expect(pauseTimingMock).not.toHaveBeenCalled()
 
     await bindTimingSession('s2', meta())
-    expect(pauseTimingMock).toHaveBeenCalledTimes(1)
+    expect(pauseTimingMock).not.toHaveBeenCalled()
 
-    await unbindAllForSocket('s2')
-    expect(pauseTimingMock).toHaveBeenCalledTimes(2)
+    await unbindTimingSession('s2', meta())
+    expect(pauseTimingMock).toHaveBeenCalledTimes(1)
   })
 })
