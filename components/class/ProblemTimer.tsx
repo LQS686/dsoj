@@ -5,11 +5,10 @@
  *
  * 行为：
  *   - 挂载时：GET 当前 progress；若未完成则 POST start（自动恢复）
- *   - 卸载时：若仍在计时中（未 AC）→ POST pause
- *   - visibilitychange：
- *     - 页面隐藏 → POST pause（防多窗口/切后台脏数据）
- *     - 页面可见 → 若未完成则 POST start（resume）
- *   - 30 秒心跳：GET progress 同步累计用时（多 tab / 异常恢复场景）
+ *   - **不再因页面隐藏/切换窗口而暂停**：学生把浏览器放后台、去本地 Dev-C++
+ *     写代码的时间必须计入（旧实现 visibilitychange → pause 会把这段时间丢掉）
+ *   - 切到同页另一道题（active=false）→ POST pause（这是「离开这道题」，不是离开浏览器）
+ *   - 30 秒心跳：仅刷新最后活跃时间（诊断用），不参与计时判断
  *   - 1 秒 tick：本地累加显示，避免页面静止时数字不动的视觉问题
  *
  * 显示规则：
@@ -24,8 +23,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useDeferredEffect } from '@/hooks/useDeferredEffect'
 import { Clock, CheckCircle2, PauseCircle } from 'lucide-react'
-import { fetchWithCookie, getCsrfTokenFromCookie } from '@/lib/api/base'
-import { CSRF_CONSTANTS } from '@/lib/security/csrf-constants'
+import { fetchWithCookie } from '@/lib/api/base'
 import { logger } from '@/lib/logger'
 
 export interface ProblemTimerProgress {
@@ -76,10 +74,6 @@ export function formatDurationMs(ms: number): string {
 const HEARTBEAT_INTERVAL_MS = 30_000
 const TICK_INTERVAL_MS = 1000
 
-function isPageVisible(): boolean {
-  return typeof document === 'undefined' || document.visibilityState === 'visible'
-}
-
 export default function ProblemTimer({
   classId,
   assignmentId,
@@ -100,12 +94,12 @@ export default function ProblemTimer({
   const isCompletedRef = useRef(false)
   const baseUrlRef = useRef('')
   const assignmentEndedRef = useRef(false)
-  // active 镜像：供卸载 / visibilitychange 等只读最新值的 effect 使用
+  // active 镜像：供切题 effect 只读最新值
   const activeRef = useRef(true)
   // 标记 active 切换 effect 是否为首次挂载（首次由 init effect 处理）
   const firstRunRef = useRef(true)
-  // 是否真正发起过 start/resume：从未启动的被动展示计时器无需 pause
-  const startedRef = useRef(false)
+  // 本地收到 progress 的时刻，用于 1s tick 平滑推进显示
+  const syncedAtRef = useRef(0)
 
   useEffect(() => {
     activeRef.current = active
@@ -141,39 +135,6 @@ export default function ProblemTimer({
     }
   }
 
-  /**
-   * 页面隐藏/卸载时的暂停：普通 fetch 可能在页面销毁时被取消，
-   * 而 sendBeacon 无法携带接口必需的 X-CSRF-Token，因此用 keepalive fetch。
-   */
-  const pauseKeepalive = () => {
-    const url = baseUrlRef.current
-    if (!url) return
-    const body = JSON.stringify({ action: 'pause' })
-    const token = getCsrfTokenFromCookie()
-    if (token) {
-      try {
-        void fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            [CSRF_CONSTANTS.HEADER]: token,
-          },
-          body,
-          credentials: 'include',
-          keepalive: true,
-        }).catch((err) => {
-          logger.warn('ProblemTimer keepalive pause failed', { err: String(err) })
-        })
-        return
-      } catch {
-        // fetch 同步异常时退回下方异步路径
-      }
-    }
-    void fetchWithCookie(url, { method: 'POST', body, keepalive: true }).catch((err) => {
-      logger.warn('ProblemTimer pause fallback failed', { err: String(err) })
-    })
-  }
-
   const fetchProgress = async () => {
     try {
       const res = await fetchWithCookie(baseUrlRef.current, { method: 'GET' })
@@ -205,15 +166,13 @@ export default function ProblemTimer({
     setIsCompleted(completed)
     isCompletedRef.current = completed
 
+    // 服务端返回的 timeElapsedMs 对运行中的记录**已经包含**到响应时刻的增量，
+    // 所以不能再用 lastResumedAt 加一次（旧实现会双计）。
+    // 统一以「响应值 + 本地经过时间」推进显示：syncedAt 记录本地收到响应的时间。
+    syncedAtRef.current = Date.now()
     if (completed) {
-      // 已完成：使用 finalTimeMs 作为最终展示
       setDisplayMs(p.finalTimeMs ?? p.timeElapsedMs ?? 0)
-    } else if (!p.isPaused && p.lastResumedAt) {
-      // 计时中：累加最后一段
-      const delta = Math.max(0, Date.now() - new Date(p.lastResumedAt).getTime())
-      setDisplayMs((p.timeElapsedMs ?? 0) + delta)
     } else {
-      // 已暂停：直接展示累计用时
       setDisplayMs(p.timeElapsedMs ?? 0)
     }
 
@@ -232,14 +191,9 @@ export default function ProblemTimer({
       if (cancelled) return
       await fetchProgress()
       if (cancelled) return
-      // 仅当 active 且页面可见时才 start；后台标签页不应开始计时
-      if (
-        activeRef.current &&
-        !isCompletedRef.current &&
-        !assignmentEndedRef.current &&
-        isPageVisible()
-      ) {
-        startedRef.current = true
+      // 只要 active 且未完成、作业未结束就启动计时。
+      // 不再要求「页面可见」：学生可能在后台标签页打开题目，随后去 Dev-C++ 写代码
+      if (activeRef.current && !isCompletedRef.current && !assignmentEndedRef.current) {
         await callTiming('start')
       }
     }
@@ -251,134 +205,37 @@ export default function ProblemTimer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [classId, assignmentId, problemId])
 
-  // 卸载：暂停计时（仅当真正启动过且未完成）
-  useEffect(() => {
-    return () => {
-      if (!startedRef.current || isCompletedRef.current) return
-      pauseKeepalive()
-    }
-  }, [classId, assignmentId, problemId])
+  // 卸载：不暂停计时（后台/关页都算时间）；仅当切到另一道题时由 active 变更处理暂停
 
-  // visibilitychange / pagehide：隐藏或离开页面时确保暂停送达
-  useEffect(() => {
-    const pauseIfRunning = () => {
-      if (startedRef.current && !isCompletedRef.current) {
-        pauseKeepalive()
-      }
-    }
-
-    const handleVisibility = () => {
-      if (typeof document === 'undefined') return
-      if (document.hidden) {
-        pauseIfRunning()
-      } else if (activeRef.current && !isCompletedRef.current && !assignmentEndedRef.current) {
-        // 作业已结束时不 resume（后端会拒绝，避免无意义请求）
-        startedRef.current = true
-        void callTiming('start')
-      }
-    }
-
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', handleVisibility)
-    }
-    if (typeof window !== 'undefined') {
-      window.addEventListener('pagehide', pauseIfRunning)
-    }
-    return () => {
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleVisibility)
-      }
-      if (typeof window !== 'undefined') {
-        window.removeEventListener('pagehide', pauseIfRunning)
-      }
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  // 30 秒心跳：GET 同步累计用时（也用于感知后端 finalizeTiming 完成）
-  // 页面隐藏时暂停、恢复前台继续（参考 useWallClock 的 visibility-aware 模式，避免后台空转）
+  // 30 秒心跳：只刷新「最后活跃时间」（诊断用）。
+  // 计时不依赖心跳，浏览器把后台定时器节流/休眠也不会丢时间。
   useEffect(() => {
     if (isCompleted || !active || progress?.isPaused) return
 
-    let intervalId: ReturnType<typeof setInterval> | null = null
-
-    const stop = () => {
-      if (intervalId !== null) {
-        clearInterval(intervalId)
-        intervalId = null
+    const intervalId = setInterval(() => {
+      if (!isCompletedRef.current) {
+        void callTiming('heartbeat')
       }
-    }
+    }, HEARTBEAT_INTERVAL_MS)
 
-    const start = () => {
-      if (intervalId !== null) return
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-      intervalId = setInterval(() => {
-        if (!isCompletedRef.current) {
-          void callTiming('heartbeat')
-        }
-      }, HEARTBEAT_INTERVAL_MS)
-    }
-
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') start()
-      else stop()
-    }
-
-    start()
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibility)
-    }
-    return () => {
-      stop()
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibility)
-      }
-    }
+    return () => clearInterval(intervalId)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isCompleted, active, progress?.isPaused])
 
-  // 1 秒 tick：本地累加显示（仅当计时中且未完成时）
-  // 页面隐藏时暂停、恢复前台继续，避免后台空转
+  // 1 秒 tick：本地累加显示。
+  // 后台标签页会被浏览器节流，但显示值始终以「服务端累计 + 本地墙钟差」计算，
+  // 回到前台立即对齐，不会因为节流少算时间。
   useEffect(() => {
     if (isCompleted || !progress || !active) return
-    // 仅在计时中（未暂停）时累加
     if (progress.isPaused) return
     if (!progress.lastResumedAt) return
 
-    let intervalId: ReturnType<typeof setInterval> | null = null
+    const intervalId = setInterval(() => {
+      const delta = Math.max(0, Date.now() - syncedAtRef.current)
+      setDisplayMs((progress.timeElapsedMs ?? 0) + delta)
+    }, TICK_INTERVAL_MS)
 
-    const stop = () => {
-      if (intervalId !== null) {
-        clearInterval(intervalId)
-        intervalId = null
-      }
-    }
-
-    const start = () => {
-      if (intervalId !== null) return
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-      intervalId = setInterval(() => {
-        const last = new Date(progress.lastResumedAt!).getTime()
-        const delta = Math.max(0, Date.now() - last)
-        setDisplayMs((progress.timeElapsedMs ?? 0) + delta)
-      }, TICK_INTERVAL_MS)
-    }
-
-    const onVisibility = () => {
-      if (document.visibilityState === 'visible') start()
-      else stop()
-    }
-
-    start()
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', onVisibility)
-    }
-    return () => {
-      stop()
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', onVisibility)
-      }
-    }
+    return () => clearInterval(intervalId)
   }, [isCompleted, progress, active])
 
   // active 切换：处理 false → true（恢复计时）与 true → false（暂停）
@@ -389,11 +246,10 @@ export default function ProblemTimer({
       return
     }
     if (active) {
-      // false → true：刷新进度并恢复计时（后台标签页保持暂停）
+      // false → true：刷新进度并恢复计时
       void (async () => {
         await fetchProgress()
-        if (!isCompletedRef.current && !assignmentEndedRef.current && isPageVisible()) {
-          startedRef.current = true
+        if (!isCompletedRef.current && !assignmentEndedRef.current) {
           await callTiming('start')
         }
       })()

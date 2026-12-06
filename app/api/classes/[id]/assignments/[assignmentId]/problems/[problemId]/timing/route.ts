@@ -103,8 +103,8 @@ export const POST = withApi.auth(async (req, ctx, { user }) => {
       throw new ApiError('ASSIGNMENT_NOT_STARTED', '作业尚未开始', 403)
     }
     if (status === 'ended') {
-      // 已完成的题目：返回最终用时，不再重启计时
-      const progress = await getProgress(assignmentId, problemId, user.id)
+      // 已完成的题目：返回最终用时；未完成的按 endTime 截断展示，不再重启计时
+      const progress = await getProgress(assignmentId, problemId, user.id, endMs)
       if (progress?.completedAt) {
         return ok({ action, progress })
       }
@@ -129,8 +129,10 @@ export const POST = withApi.auth(async (req, ctx, { user }) => {
 export const GET = withApi.auth(async (req, ctx, { user }) => {
   const { id, assignmentId, problemId } = ctx.params
 
-  await validateTimingContext(id, assignmentId, problemId, user.id)
+  const { assignment } = await validateTimingContext(id, assignmentId, problemId, user.id)
 
-  const progress = await getProgress(assignmentId, problemId, user.id)
+  // 传作业结束时间：结束后即使记录仍处于运行态，也只展示到 endTime 为止
+  const endMs = assignment?.endTime ? new Date(assignment.endTime).getTime() : null
+  const progress = await getProgress(assignmentId, problemId, user.id, endMs)
   return ok({ progress })
 })
