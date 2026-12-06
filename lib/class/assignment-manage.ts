@@ -180,7 +180,6 @@ export async function buildClassAssignmentDetail(
       passedTests: s.passedTests || 0,
       totalTests: s.totalTests || 0,
       message: s.message || null,
-      code: s.code,
       isLate: s.isLate || false,
       timeElapsedMs: s.timeElapsedMs || 0,
     }

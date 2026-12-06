@@ -18,8 +18,12 @@ import {
   Info,
   Calendar,
 } from 'lucide-react'
-import StudentCompletionTable from '@/components/StudentCompletionTable'
 import dynamic from 'next/dynamic'
+
+/** 完成情况表格只有教师/管理员在 completion 标签才需要，按需加载，不占首屏 JS。 */
+const StudentCompletionTable = dynamic(() => import('@/components/StudentCompletionTable'), {
+  ssr: false,
+})
 
 /** 题面 / 说明卡片内含 markdown 渲染管线（实测单个分包 631KB / gzip 190KB），
  *  且本页由客户端取数后渲染、不可能进入 SSR HTML —— 改为按需加载，不进首屏 JS。 */

@@ -186,6 +186,27 @@ export async function getClassAssignmentDetail(classId: string, assignmentId: st
     }),
     prisma.classAssignmentSubmission.findMany({
       where: { assignmentId, ...ACTIVE_SUBMISSION_WHERE },
+      // 列表/完成情况只需要元数据；code 每条可能几十 KB，全班全题一起拉回
+      // 会让作业详情接口变成 MB 级（打开作业慢的主因之一）。
+      // 查看代码时由提交详情接口按需获取。
+      select: {
+        id: true,
+        assignmentId: true,
+        userId: true,
+        problemId: true,
+        language: true,
+        status: true,
+        score: true,
+        time: true,
+        memory: true,
+        passedTests: true,
+        totalTests: true,
+        message: true,
+        submittedAt: true,
+        isLate: true,
+        timeElapsedMs: true,
+        isFirstAc: true,
+      },
     }),
     // 客观题提交（@@unique(assignmentId,userId,questionId)：同题仅保留最新作答）
     prisma.classAssignmentObjectiveSubmission.findMany({
