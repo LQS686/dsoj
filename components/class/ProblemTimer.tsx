@@ -38,8 +38,6 @@ export interface ProblemTimerProps {
 
 const TICK_MS = 1000
 const SAVE_MS = 5_000
-const SYNC_MS = 60_000
-const AC_POLL_MS = 3_000
 
 interface Snapshot {
   elapsedMs: number
@@ -241,15 +239,7 @@ export default function ProblemTimer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // 15s 上报一次；离线时失败无妨，联网后由 online 事件补报
-  useEffect(() => {
-    const id = setInterval(() => {
-      if (completedRef.current || !runningRef.current) return
-      void report(false)
-    }, SYNC_MS)
-    return () => clearInterval(id)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  // 不做周期上报：只在「打开、切题、关闭、联网恢复、AC」等事件上立即同步
 
   // AC 停止：直接用判题结果推送（submission:update），不再轮询。
   // - 事件里 status=AC、problemId 匹配 → 立即停表；
