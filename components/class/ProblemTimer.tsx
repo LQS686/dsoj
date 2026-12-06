@@ -37,7 +37,8 @@ export interface ProblemTimerProps {
 
 const TICK_MS = 1000
 const SAVE_MS = 5_000
-const SYNC_MS = 15_000
+const SYNC_MS = 5_000
+const AC_POLL_MS = 3_000
 
 interface Snapshot {
   elapsedMs: number
@@ -245,6 +246,35 @@ export default function ProblemTimer({
       if (completedRef.current || !runningRef.current) return
       void report(false)
     }, SYNC_MS)
+    return () => clearInterval(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // AC 停止：轮询服务端，一旦出现 completedAt 立即停表、冻结显示并上报
+  useEffect(() => {
+    const id = setInterval(async () => {
+      if (completedRef.current || !runningRef.current) return
+      try {
+        const res = await fetchWithCookie(urlRef.current, { method: 'GET' })
+        const data = await res.json()
+        const p = data?.data?.progress as ProblemTimerProgress | null
+        if (p?.completedAt && !completedRef.current) {
+          const elapsedAtStop = currentElapsed()
+          completedRef.current = true
+          finalizedRef.current = true
+          runningRef.current = false
+          const finalMs = p.finalTimeMs ?? p.timeElapsedMs ?? elapsedAtStop
+          baseMsRef.current = finalMs
+          lastElapsedRef.current = finalMs
+          setDisplayMs(finalMs)
+          setCompleted(true)
+          saveLocal(false, elapsedAtStop)
+          void report(true, elapsedAtStop)
+        }
+      } catch {
+        // 断网时忽略，恢复后会由轮询/上报补上
+      }
+    }, AC_POLL_MS)
     return () => clearInterval(id)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
