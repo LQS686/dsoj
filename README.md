@@ -301,7 +301,7 @@ Route → withApi.public|auth|admin|systemAdmin|classRole
 - **列表页 SSR** — `/contests`、`/training`、`/rank`、`/classes`、`/submissions` 首屏改为服务端取数（客户端视图接收 `initial` 并跳过首屏重复请求），首屏不再先出骨架；筛选/翻页/无限滚动/socket 刷新语义不变
 - **告警 webhook（可选）** — `ALERT_WEBHOOK_URL` 配置后每分钟巡检「沙箱未启用 / Redis 不可用 / 队列积压 / 任务长期未 ACK」，同规则 15 分钟冷却，payload 带 `text` 兼容飞书/Slack
 - **编译期沙箱** — g++ 编译同样在 bwrap 内执行，堵住 `#include "/app/.env"` 把密钥编进编译错误回显的旁路
-- **GitHub Actions 构建镜像** — `.github/workflows/release.yml` 在 GitHub 构建并推送镜像（默认 GHCR，可切腾讯云 TCR/阿里云 ACR），服务器用 `bt-deploy.sh --image <ref>` 只拉取，彻底避开 `next build` 的内存峰值\n- **部署抗假死** — 构建期资源守卫（内存/磁盘低于阈值即中止构建，必要时重启 docker 终止）+ 部署前资源预检（`--check`）+ 构建前后 Docker 垃圾回收（`scripts/deploy/disk-hygiene.sh`），面向 4G 内存 / 40G 小盘服务器\n- **回归脚本** — `scripts/verify/`：`runtime-smoke.mjs`（22 项）、`split-queue-smoke.mjs`（13 项）、`sandbox-smoke.mjs`（9 项）
+- **GitHub Actions 构建镜像** — `.github/workflows/release.yml` 在 GitHub 构建并推送镜像（默认 GHCR，可切腾讯云 TCR/阿里云 ACR），服务器用 `bt-deploy.sh --image <ref>` 只拉取，彻底避开 `next build` 的内存峰值；CI 只跑校验，不再重复构建镜像\n- **部署抗假死** — 构建期资源守卫（内存/磁盘低于阈值即中止构建，必要时重启 docker 终止）+ 部署前资源预检（`--check`）+ 构建前后 Docker 垃圾回收（`scripts/deploy/disk-hygiene.sh`），面向 4G 内存 / 40G 小盘服务器\n- **回归脚本** — `scripts/verify/`：`runtime-smoke.mjs`（22 项）、`split-queue-smoke.mjs`（13 项）、`sandbox-smoke.mjs`（9 项）
 
 ### 2026/10（部署流程复核）
 

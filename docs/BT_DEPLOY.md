@@ -538,7 +538,7 @@ Gitee 侧配置了「仓库镜像」后（Gitee → GitHub 自动同步），把
 ### 工作流做了什么（`.github/workflows/release.yml`）
 
 - 触发：push 到 `master/main`、打 `v*` tag、或手动 `workflow_dispatch`；
-- `verify` 由 `ci.yml` 负责（typecheck / lint / test / build），本工作流只做镜像；
+- `verify` 由 `ci.yml` 负责（typecheck / lint / test / build），本工作流只做镜像；`ci.yml` 里原有的 `docker-build` 校验任务已删除（与镜像发布重复，每次 push 白烧 ~5 分钟额度），Dockerfile 变更由本工作流在 master 上验证；
 - 产出三个标签：`sha-<7位>`、`latest`、以及 git tag（打 tag 时）；
 - 镜像带 label `dsoj.frontend-url`，部署脚本会用它校验前端地址是否与服务器一致；
 - 构建缓存用 GitHub Actions Cache（`mode=min`，避免顶满 10G 配额）。

@@ -22,11 +22,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Detect skip-cache flag
         id: skip-cache
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           script: |
             // 检查最近 10 条 commit message 是否含 [skip-cache] 或 [clear-cache]
@@ -43,7 +43,7 @@ jobs:
       - name: Setup Node.js
         # 暂不启用 cache:npm，避免 restore-keys 命中旧缓存导致 npm ci 异常
         # 勿设置 registry-url（会注入空的 _authToken，公共包安装秒失败）
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '24'
 
@@ -58,7 +58,7 @@ jobs:
           npm ci --no-audit --no-fund --ignore-scripts
 
       - name: Cache Next.js build
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             .next/cache
@@ -104,25 +104,3 @@ jobs:
         run: |
           cp .env.example .env
           docker compose config -q
-
-  docker-build:
-    # 镜像构建较慢（apt + npm ci），只在 push 到主干时跑，避免拖慢每次 PR
-    if: github.event_name == 'push'
-    needs: verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: false
-          load: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
