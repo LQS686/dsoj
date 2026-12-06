@@ -14,6 +14,7 @@
 #                         阿里云 ACR 填 registry.cn-guangzhou.aliyuncs.com（按控制台地域）
 #                         腾讯云 TCR 填 ccr.ccs.tencentyun.com
 #     IMAGE_NAMESPACE     选填，默认 <GitHub 用户名小写>；ACR/TCR 填你的命名空间
+#     IMAGE_NAME          选填，默认 dashan-oj；ACR 里建的仓库叫什么就填什么
 #     MIRROR_REGISTRY     选填，第二个仓库（双推，例如 ghcr.io 作为保底）
 #     MIRROR_NAMESPACE    选填，第二个仓库的命名空间，默认同 IMAGE_NAMESPACE
 #   密钥（Secrets）：
@@ -23,12 +24,12 @@
 #     MIRROR_PASSWORD     选填，第二个仓库的密码
 #
 # 产物：
-#   <registry>/<namespace>/dashan-oj:sha-<7位提交>
-#   <registry>/<namespace>/dashan-oj:latest
-#   <registry>/<namespace>/dashan-oj:<git tag>（打 tag 触发时）
+#   <registry>/<namespace>/<IMAGE_NAME>:sha-<7位提交>
+#   <registry>/<namespace>/<IMAGE_NAME>:latest
+#   <registry>/<namespace>/<IMAGE_NAME>:<git tag>（打 tag 触发时）
 #
 # 部署：
-#   sudo bash scripts/bt-deploy.sh --image <registry>/<namespace>/dashan-oj:sha-xxxxxxx --yes
+#   sudo bash scripts/bt-deploy.sh --image <registry>/<namespace>/<IMAGE_NAME>:sha-xxxxxxx --yes
 name: Release Image
 
 on:
@@ -63,6 +64,7 @@ jobs:
           FRONTEND_URL: ${{ vars.FRONTEND_URL }}
           REGISTRY: ${{ vars.REGISTRY || 'ghcr.io' }}
           NAMESPACE: ${{ vars.IMAGE_NAMESPACE || github.repository_owner }}
+          IMAGE_NAME: ${{ vars.IMAGE_NAME || 'dashan-oj' }}
           MIRROR_REGISTRY: ${{ vars.MIRROR_REGISTRY }}
           MIRROR_NAMESPACE: ${{ vars.MIRROR_NAMESPACE }}
         run: |
@@ -74,14 +76,16 @@ jobs:
           fi
           # 镜像路径必须全小写（GHCR 强制要求）
           ns="$(printf '%s' "$NAMESPACE" | tr '[:upper:]' '[:lower:]')"
-          ref="${REGISTRY}/${ns}/dashan-oj"
+          # 镜像名可通过 IMAGE_NAME 覆盖（ACR 仓库名不一定叫 dashan-oj）
+          name="$(printf '%s' "${IMAGE_NAME}" | tr '[:upper:]' '[:lower:]')"
+          ref="${REGISTRY}/${ns}/${name}"
           short="$(printf '%s' "${GITHUB_SHA}" | cut -c1-7)"
 
           # 可选双推：配置 MIRROR_REGISTRY 时额外推到第二个仓库（例如 ACR 主 + GHCR 保底）
           mirror_ref=""
           if [[ -n "${MIRROR_REGISTRY}" ]]; then
             mns="$(printf '%s' "${MIRROR_NAMESPACE:-$NAMESPACE}" | tr '[:upper:]' '[:lower:]')"
-            mirror_ref="${MIRROR_REGISTRY}/${mns}/dashan-oj"
+            mirror_ref="${MIRROR_REGISTRY}/${mns}/${name}"
           fi
 
           {

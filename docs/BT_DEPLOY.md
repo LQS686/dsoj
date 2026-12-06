@@ -578,6 +578,7 @@ sudo bash scripts/bt-deploy.sh --image <ref> --yes
 | Variable | `FRONTEND_URL`      | ✅   | 线上真实地址，如 `https://dsoj.run`。**`NEXT_PUBLIC_*` 构建期固化进前端 JS，必须与服务器 `.env` 完全一致**                 |
 | Variable | `REGISTRY`          |      | 默认 `ghcr.io`；阿里云 ACR 填 `registry.cn-guangzhou.aliyuncs.com`（按控制台地域）；腾讯云 TCR 填 `ccr.ccs.tencentyun.com` |
 | Variable | `IMAGE_NAMESPACE`   |      | 默认 GitHub 用户名（小写）；ACR/TCR 填你的命名空间（如 `dsoj`）                                                            |
+| Variable | `IMAGE_NAME`        |      | 默认 `dashan-oj`；ACR/TCR 里仓库叫什么就填什么（如 `dsoj`）                                                                |
 | Secret   | `REGISTRY_USERNAME` |      | GHCR 可留空（用 `github.actor`）；ACR 填阿里云账号；TCR 填账号 ID / 子账号                                                 |
 | Secret   | `REGISTRY_PASSWORD` |      | GHCR 可留空（用 `GITHUB_TOKEN`）；ACR 填「访问凭证」的固定密码；TCR 填镜像仓库密码                                         |
 | Variable | `MIRROR_REGISTRY`   |      | 选填，双推的第二个仓库（推荐 `ghcr.io` 作保底）；不填则只推主仓库                                                          |
@@ -591,23 +592,30 @@ sudo bash scripts/bt-deploy.sh --image <ref> --yes
 
 ### 阿里云 ACR 个人版（免费，实测最省事）
 
-1. 控制台 → 容器镜像服务 → 个人版实例 → **命名空间**（如 `dsoj`）→ **镜像仓库**，仓库名填 `dashan-oj`；
+1. 控制台 → 容器镜像服务 → 个人版实例 → **命名空间**（如 `dsoj`）→ **镜像仓库**（如 `dsoj`）；
 2. 「代码源」选 **本地仓库**（不需要 ACR 再去 GitHub 构建，镜像由 GitHub Actions 产出）；
 3. 「访问凭证」设置**固定密码**（不是阿里云登录密码）；
-4. 仓库地址按地域区分：
+4. **Registry Host 以控制台仓库详情页的「仓库地址」为准**，个人版现在有两种域名格式：
 
-   | 控制台地域    | Registry Host                        |
-   | ------------- | ------------------------------------ |
-   | 华南3（广州） | `registry.cn-guangzhou.aliyuncs.com` |
-   | 华东1（杭州） | `registry.cn-hangzhou.aliyuncs.com`  |
-   | 华北2（北京） | `registry.cn-beijing.aliyuncs.com`   |
-   | 华东2（上海） | `registry.cn-shanghai.aliyuncs.com`  |
+   | 类型                   | 示例                                                          | 说明                                           |
+   | ---------------------- | ------------------------------------------------------------- | ---------------------------------------------- |
+   | 新版个人版（实例域名） | `crpi-7tjcyc6vsunkke18.cn-guangzhou.personal.cr.aliyuncs.com` | 带 `crpi-` 实例 ID，**直接复制控制台里的地址** |
+   | 旧版 / 通用域名        | `registry.cn-guangzhou.aliyuncs.com`                          | 部分老实例仍可用                               |
+
+   仓库地址形如 `<Registry Host>/<命名空间>/<仓库名>`，拆成三个变量填写：
+
+   ```
+   REGISTRY          = crpi-7tjcyc6vsunkke18.cn-guangzhou.personal.cr.aliyuncs.com
+   IMAGE_NAMESPACE   = dsoj
+   IMAGE_NAME        = dsoj
+   ```
 
 5. GitHub 配置（Settings → Secrets and variables → Actions）：
 
    ```
-   Variables: REGISTRY=registry.cn-guangzhou.aliyuncs.com
+   Variables: REGISTRY=crpi-7tjcyc6vsunkke18.cn-guangzhou.personal.cr.aliyuncs.com
               IMAGE_NAMESPACE=dsoj
+              IMAGE_NAME=dsoj
               MIRROR_REGISTRY=ghcr.io          # 可选，保底
    Secrets:   REGISTRY_USERNAME=<阿里云账号>
               REGISTRY_PASSWORD=<ACR 固定密码>
@@ -615,16 +623,18 @@ sudo bash scripts/bt-deploy.sh --image <ref> --yes
               MIRROR_PASSWORD=<带 write:packages 的 PAT>
    ```
 
+   > `REGISTRY_*` 必须建在 **Secrets** 里，不能建在 Variables（Variables 是明文，且工作流读 `secrets.*`）。
+
 6. 服务器**一次性登录**（私有仓库需要，之后凭证持久化在 `/root/.docker/config.json`）：
 
    ```bash
-   docker login registry.cn-guangzhou.aliyuncs.com -u <阿里云账号>
+   docker login crpi-7tjcyc6vsunkke18.cn-guangzhou.personal.cr.aliyuncs.com -u <阿里云账号>
    ```
 
 7. 部署（把 `sha-xxxxxxx` 换成 Release Image 输出的那个）：
 
    ```bash
-   sudo bash scripts/bt-deploy.sh --image registry.cn-guangzhou.aliyuncs.com/dsoj/dashan-oj:sha-xxxxxxx --yes
+   sudo bash scripts/bt-deploy.sh --image crpi-7tjcyc6vsunkke18.cn-guangzhou.personal.cr.aliyuncs.com/dsoj/dsoj:sha-xxxxxxx --yes
    ```
 
 > 个人版免费但有限额（仓库数 / 拉取次数，以控制台「概览」为准）；建议在 ACR 设置「保留最近 N 个 tag」的清理规则，释放空间。
@@ -647,13 +657,13 @@ sudo bash scripts/bt-deploy.sh --image <ref> --yes
 
 ### 故障排查
 
-| 现象                                       | 原因                                         | 处理                                                            |
-| ------------------------------------------ | -------------------------------------------- | --------------------------------------------------------------- |
-| `镜像拉取失败`                             | 私有包未登录 / 国内拉 ghcr.io 超时           | `docker login` 对应仓库；或切 ACR/TCR（改 Variable + Secret）   |
-| `镜像拉取 401/403`（ACR）                  | 未登录、固定密码错、或命名空间/仓库名拼错    | 服务器 `docker login registry.cn-guangzhou.aliyuncs.com` 后重试 |
-| 部署脚本告警「镜像前端地址与 .env 不一致」 | CI 的 `FRONTEND_URL` 与服务器不同            | 改 GitHub Variable → 重跑 Release Image → 再部署                |
-| Release Image 在「计算镜像名与标签」就红   | 未配置 `FRONTEND_URL` 变量（脚本 fail-fast） | 补上 Variable 后手动 Run workflow                               |
-| 容器起不来 / 健康检查失败                  | 镜像架构不符、或迁移失败                     | 看 `docker compose logs app`；回滚到上一个 sha tag              |
+| 现象                                       | 原因                                         | 处理                                                          |
+| ------------------------------------------ | -------------------------------------------- | ------------------------------------------------------------- |
+| `镜像拉取失败`                             | 私有包未登录 / 国内拉 ghcr.io 超时           | `docker login` 对应仓库；或切 ACR/TCR（改 Variable + Secret） |
+| `镜像拉取 401/403`（ACR）                  | 未登录、固定密码错、或命名空间/仓库名拼错    | 服务器 `docker login <控制台仓库地址的 host>` 后重试          |
+| 部署脚本告警「镜像前端地址与 .env 不一致」 | CI 的 `FRONTEND_URL` 与服务器不同            | 改 GitHub Variable → 重跑 Release Image → 再部署              |
+| Release Image 在「计算镜像名与标签」就红   | 未配置 `FRONTEND_URL` 变量（脚本 fail-fast） | 补上 Variable 后手动 Run workflow                             |
+| 容器起不来 / 健康检查失败                  | 镜像架构不符、或迁移失败                     | 看 `docker compose logs app`；回滚到上一个 sha tag            |
 
 ### 与源码构建的关系
 
