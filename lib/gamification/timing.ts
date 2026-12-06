@@ -40,6 +40,19 @@ function elapsedAt(progress: ProgressRecord, cutoffMs: number): number {
   return progress.timeElapsedMs + Math.max(0, cutoffMs - progress.lastResumedAt.getTime())
 }
 
+/**
+ * 把数据库行转成「截至 now 的实时累计用时」再返回。
+ *
+ * 为什么所有写操作都要这样做：
+ *   写操作返回的是**落库值**（timeElapsedMs 只在上次暂停时结算，不含本次运行增量）。
+ *   如果直接把它回给客户端，前端会把显示重置成这个偏小的值 —— 表现就是
+ *   「切后台再回来，计时先倒退，然后才重新涨」。
+ *   统一返回实时值后，客户端只需「收到响应时记下时刻、之后按本地时钟推进」。
+ */
+function realtime(progress: ProgressRecord, now: number): ProgressRecord {
+  return { ...progress, timeElapsedMs: elapsedAt(progress, now) }
+}
+
 /** 截止点：作业结束时间优先（结束后不再累计），否则当前时间 */
 function cutoff(now: number, endMs?: number | null): number {
   return typeof endMs === 'number' && Number.isFinite(endMs) ? Math.min(now, endMs) : now
@@ -106,13 +119,13 @@ export async function startOrResumeTiming(assignmentId: string, problemId: strin
   const existing = pickProgress(rows)
 
   if (existing?.completedAt) {
-    return existing
+    return realtime(existing, now)
   }
 
   await freezeRows(rows, existing?.id, now)
 
   if (!existing) {
-    return prisma.classAssignmentProblemProgress.create({
+    const created = await prisma.classAssignmentProblemProgress.create({
       data: {
         assignmentId,
         problemId,
@@ -123,10 +136,11 @@ export async function startOrResumeTiming(assignmentId: string, problemId: strin
         timeElapsedMs: 0,
       },
     })
+    return realtime(created, Date.now())
   }
 
   if (existing.isPaused) {
-    return prisma.classAssignmentProblemProgress.update({
+    const resumed = await prisma.classAssignmentProblemProgress.update({
       where: { id: existing.id },
       data: {
         isPaused: false,
@@ -134,12 +148,14 @@ export async function startOrResumeTiming(assignmentId: string, problemId: strin
         updatedAt: new Date(now),
       },
     })
+    return realtime(resumed, Date.now())
   }
 
-  return prisma.classAssignmentProblemProgress.update({
+  const touched = await prisma.classAssignmentProblemProgress.update({
     where: { id: existing.id },
     data: { updatedAt: new Date(now) },
   })
+  return realtime(touched, Date.now())
 }
 
 /**
@@ -249,12 +265,15 @@ export async function finalizeTiming(
 export async function heartbeatTiming(assignmentId: string, problemId: string, userId: string) {
   const rows = await findProgressRows(assignmentId, problemId, userId)
   const existing = pickProgress(rows)
-  if (!existing || existing.completedAt || existing.isPaused) return existing
+  if (!existing || existing.completedAt || existing.isPaused) {
+    return existing ? realtime(existing, Date.now()) : existing
+  }
 
-  return prisma.classAssignmentProblemProgress.update({
+  const updated = await prisma.classAssignmentProblemProgress.update({
     where: { id: existing.id },
     data: { updatedAt: new Date() },
   })
+  return realtime(updated, Date.now())
 }
 
 /**

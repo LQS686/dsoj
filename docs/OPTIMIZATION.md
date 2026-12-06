@@ -646,11 +646,16 @@ Secrets:   REGISTRY_USERNAME / REGISTRY_PASSWORD                         # 必�
 - `components/class/ProblemTimer.tsx` 删除 visibility/pagehide 的 pause 与 resume，
   心跳与 1 秒 tick 不再随可见性启停。
 
-### 16.3 顺带修掉的一个显示 bug
+### 16.3 修掉的两个显示 bug
 
-服务端 `getProgress` 返回的 `timeElapsedMs` 对运行中的记录**已经包含**到响应时刻的增量，
-但客户端 `applyProgress` 又用 `lastResumedAt` 加了一次 → **双计**（GET/心跳一次就跳两倍时间）。
-现在客户端统一用「服务端值 + 本地经过时间（syncedAt 基准）」推进显示。
+1. **双计**：服务端 `getProgress` 返回的 `timeElapsedMs` 对运行中的记录**已经包含**到响应时刻的增量，
+   但客户端 `applyProgress` 又用 `lastResumedAt` 加了一次 → 每次 GET/心跳就跳两倍时间。
+   现在客户端统一用「服务端值 + 本地经过时间（`syncedAt` 基准）」推进显示。
+2. **回跳**：`start` / `heartbeat` 这类写操作返回的是**落库值**（`timeElapsedMs` 只在上次暂停时结算，
+   不含本次运行增量）。前端拿到后会把显示重置成偏小的值，表现为「切后台再回来，计时先倒退，
+   然后才重新涨」；切到题目 B 时 A 再结算一次，看起来就像「突然加上了后台时间」。
+   修复：`startOrResumeTiming` / `heartbeatTiming` 统一返回**实时累计值**（与 `getProgress` 同口径），
+   并给客户端加请求序号，只接受最新一次响应，避免心跳与暂停并发时旧响应覆盖新状态。
 
 ### 16.4 验证
 

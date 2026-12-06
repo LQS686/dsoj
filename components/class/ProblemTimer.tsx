@@ -105,6 +105,8 @@ export default function ProblemTimer({
   const syncedAtRef = useRef(0)
   // 全局 socket（与提交/通知共用一条连接），用于「断线兜底暂停」的会话绑定
   const socketRef = useRef<Socket | null>(null)
+  // 计时响应序号：只接受最新一次响应，避免旧响应造成显示回跳
+  const progressSeqRef = useRef(0)
 
   useEffect(() => {
     activeRef.current = active
@@ -124,6 +126,9 @@ export default function ProblemTimer({
   }, [classId, assignmentId, problemId, assignmentEndTime])
 
   const callTiming = async (action: 'start' | 'pause' | 'resume' | 'heartbeat') => {
+    // 请求序号：并发时（心跳 vs 暂停/开始）只接受最新一次响应，
+    // 避免旧响应把已推进/已暂停的状态覆盖回去（表现为计时回跳）
+    const seq = ++progressSeqRef.current
     try {
       const res = await fetchWithCookie(baseUrlRef.current, {
         method: 'POST',
@@ -131,6 +136,7 @@ export default function ProblemTimer({
         body: JSON.stringify({ action }),
       })
       const data = await res.json()
+      if (seq !== progressSeqRef.current) return
       if (data?.success && data?.data?.progress) {
         applyProgress(data.data.progress)
       }
@@ -184,9 +190,11 @@ export default function ProblemTimer({
   }
 
   const fetchProgress = async () => {
+    const seq = ++progressSeqRef.current
     try {
       const res = await fetchWithCookie(baseUrlRef.current, { method: 'GET' })
       const data = await res.json()
+      if (seq !== progressSeqRef.current) return
       if (data?.success && data?.data?.progress) {
         applyProgress(data.data.progress)
       }

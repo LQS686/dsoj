@@ -167,6 +167,30 @@ describe('班级作业计时（墙钟语义：后台时间计入）', () => {
     expect(Object.keys(data)).toEqual(['updatedAt'])
   })
 
+  it('心跳返回实时用时（不能把落库值回给前端，否则显示会倒退）', async () => {
+    const row = makeProgress({
+      timeElapsedMs: 1_000,
+      lastResumedAt: new Date(Date.now() - 5 * 60_000),
+    })
+    prismaMock.classAssignmentProblemProgress.findMany.mockResolvedValue([row])
+
+    const result = await heartbeatTiming('assignment-1', 'problem-1', 'user-1')
+
+    // 落库值只有 1s，实时值应包含本次运行的 5min
+    expect(result?.timeElapsedMs).toBeGreaterThanOrEqual(5 * 60_000)
+  })
+
+  it('对已在计时的记录重复 start：返回实时用时', async () => {
+    const running = makeProgress({
+      timeElapsedMs: 2_000,
+      lastResumedAt: new Date(Date.now() - 3 * 60_000),
+    })
+    prismaMock.classAssignmentProblemProgress.findMany.mockResolvedValue([running])
+
+    const result = await startOrResumeTiming('assignment-1', 'problem-1', 'user-1')
+
+    expect(result?.timeElapsedMs).toBeGreaterThanOrEqual(3 * 60_000)
+  })
   it('首次 AC 结算：运行中的记录按当前时间冻结 finalTimeMs', async () => {
     const now = Date.now()
     const row = makeProgress({
