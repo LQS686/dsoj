@@ -74,6 +74,15 @@ jobs:
             echo "::error::未配置仓库变量 FRONTEND_URL（Settings → Secrets and variables → Actions → Variables）"
             exit 1
           fi
+          # REGISTRY 只能是域名：写成 <host>/<ns>/<repo> 会导致镜像路径重复
+          #（例如 crpi-xxx/dsoj/dsoj/dsoj/dsoj，ACR 直接 denied）
+          for var_name in REGISTRY MIRROR_REGISTRY; do
+            value="${!var_name:-}"
+            if [[ -n "${value}" && "${value}" == */* ]]; then
+              echo "::error::变量 ${var_name} 只能填域名（如 crpi-xxx.cn-guangzhou.personal.cr.aliyuncs.com），不要带命名空间/仓库名；当前=${value}"
+              exit 1
+            fi
+          done
           # 镜像路径必须全小写（GHCR 强制要求）
           ns="$(printf '%s' "$NAMESPACE" | tr '[:upper:]' '[:lower:]')"
           # 镜像名可通过 IMAGE_NAME 覆盖（ACR 仓库名不一定叫 dashan-oj）
