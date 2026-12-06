@@ -22,6 +22,7 @@ import { assertAvatarUploadOwner } from './lib/avatar-upload-registry'
 import { ApiError, errorLike } from '@/lib/api/errors'
 import { checkRateLimit, getClientIPFromHeaders } from './lib/rate-limit'
 import jwt from 'jsonwebtoken'
+import { installApiCompression } from './lib/http/api-compression'
 import { isSecureAuthCookie, readAuthTokenFromCookieHeader } from './lib/auth/cookie'
 import { csrfCookieName } from './lib/security/csrf'
 import { isSameOrigin } from './lib/security/origin'
@@ -596,6 +597,10 @@ app
   .then(async () => {
     const httpServer = createServer(async (req, res) => {
       try {
+        // /api/* 的 JSON 响应做 gzip：Next 的 compress 只覆盖它自己的页面响应，
+        // 自定义 server 下 API JSON 是明文传输的（实测 5–10KB/次）
+        installApiCompression(req, res)
+
         // 前置路由：头像分片上传 chunk 路径在 Next.js 16 自定义 server 模式下
         // 会触发「Response body object should not be disturbed or locked」。
         // 在 server.ts 中用 Node 原生方式处理，绕开 Next.js 路由层。

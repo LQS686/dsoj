@@ -459,3 +459,70 @@ Prisma 的 MongoDB 连接器不支持 relation filter（官方文档明确「On 
 ### 13.5 与源码构建的关系
 
 两条路径并存、互不影响：日常升级用 `--image`；首次部署或 Actions 不可用时用 `bash scripts/bt-deploy.sh --yes`（源码构建，带资源守卫、构建前预检与垃圾回收，见《部署资源保护》）。
+
+---
+
+## 十四、API 响应压缩与首屏 JS 瘦身（2026-12）
+
+### 14.1 API JSON 压缩（`lib/http/api-compression.ts`）
+
+**问题**：自定义 `server.ts` 用 `app.getRequestHandler()` 接管请求，Next 的 `compress` 只覆盖它自己的页面响应。
+生产实测：页面 HTML 是 `content-encoding: gzip`，但 `/api/*` 的 JSON **完全没有压缩**（每次 5–10KB 明文）。
+
+**做法**：在请求进入 Next 之前给 `res` 装一层 gzip 钩子：
+
+- 仅处理 `Content-Type: application/json`；`zip` / `ndjson` / `event-stream` / 带 `content-disposition` 的下载一律跳过；
+- 客户端 `Accept-Encoding` 不含 `gzip`（或带 `no-gzip`）时不动；
+- 已带 `Content-Encoding` 的不重复压缩；
+- `content-length` 已知且 < 1KB 时不压（避免小响应白费 CPU）；
+- 压缩失败时降级为原样输出；
+- 关闭开关：`API_GZIP=off`。
+
+实现上踩了两个 Node/Next 的坑（都已在代码注释里写明）：
+
+1. **隐式响应头**：Next 有时先 `res.write()` 再自动写头，调用的是 `writeHead(statusCode)`（不带 headers），真实响应头在 `res.getHeaders()` 上——必须合并两者才能判定 `content-type`；
+2. **`content-length` 残留**：Next 可能已用 `setHeader` 设置过长度，只删传入对象里的键不会覆盖它，客户端会按旧长度截断，body 只剩 10 字节 gzip 头——必须同时 `res.removeHeader('content-length')`；
+3. **结束时机**：不能把 `rawEnd()` 放进 `gz.end(callback)`（回调可能早于最后一批 `'data'`），必须等 gzip 的 `'end'` 事件。
+
+**实测**（生产模式）：
+
+| 请求                                   | 未压缩  | gzip  | 降幅     |
+| -------------------------------------- | ------- | ----- | -------- |
+| `GET /api/problems?page=1&pageSize=20` | 5,292 B | 928 B | **−82%** |
+
+解压后 JSON 与未压缩响应逐字节一致（脚本断言 `identical=true`），页面 HTML 压缩不受影响。
+
+### 14.2 题面代码块高亮改为按需加载
+
+**问题**：`ProblemDescription` 静态引入 `MarkdownRenderer` → `MarkdownContent`；后者又静态引入 `MarkdownCodeBlock`
+→ `react-syntax-highlighter`（PrismLight + 8 种语言包）。题面在首屏，等于每打开一道题都要先下载整个高亮器
+（构建产物里这一坨合成一个 600KB+ 的 chunk）。
+
+**做法**：
+
+- 新增 `components/common/MarkdownCodeHighlight.tsx`，只放高亮器与 **cpp / c / python** 三种语言（平台已移除 Java/JS/TS 评测）；
+- `MarkdownCodeBlock` 改为外壳（语言标签 + 复制按钮 + 内容），通过 `next/dynamic(..., { ssr: false })` 懒加载高亮器；
+- 客户端挂载前渲染纯文本 `<pre class="markdown-code-fallback">`，**SSR 内容不丢、SEO 正常**；
+- 用 `useSyncExternalStore` 判断是否已到客户端（比 `useEffect + setState` 更符合并发语义，也避开 `react-hooks/set-state-in-effect`）。
+
+**实测**：题目页 SSR HTML 仍包含代码正文与回退容器（`markdown-code-fallback` + `int main()`），高亮器不再进首屏包。
+
+### 14.3 复核中确认「已经做得很好、无需再动」的点
+
+| 项              | 结论                                                                                             |
+| --------------- | ------------------------------------------------------------------------------------------------ |
+| 列表查询        | `/api/submissions`、`/api/problems` 都是轻量 `select`，不返回 `code`/`testResults`/`description` |
+| 头像            | 服务端 `sharp` 已把头像压成 400×400 WebP + 100×100 缩略图（约 30–50KB），**不是**原图直出        |
+| 鉴权            | 用户信息 60s 进程缓存（LRU 1w）+ 多实例吊销戳                                                    |
+| 限流            | 双桶合并为一次 Lua 调用（1 RTT）                                                                 |
+| 缓存            | L1+Redis、inflight 去重、Pub/Sub 跨实例失效，排行榜 60s                                          |
+| 首页 / 作业统计 | 均为批量/聚合查询，无 N+1                                                                        |
+| 判题            | 测试点磁盘缓存 + 编译缓存（100 条）                                                              |
+| 页面            | 5 个列表页 SSR；编辑器/提交列表/统计面板均已 `next/dynamic`                                      |
+
+### 14.4 仍可做但本次未动
+
+- `motion`（约 348KB raw）在多个首屏页面静态引入，只用于淡入动画，可换 CSS；
+- 通知列表未 `select`，且 `count` 调了两次（total/unread），可并成一次；
+- 题目搜索用 `contains insensitive`（无索引），万级题量后再考虑 Mongo text index；
+- `/api/metrics` 缺 cache hit/miss 与判题耗时直方图。

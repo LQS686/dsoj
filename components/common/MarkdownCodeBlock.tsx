@@ -1,31 +1,28 @@
-import { PrismLight as SyntaxHighlighter } from 'react-syntax-highlighter'
-import { vs } from 'react-syntax-highlighter/dist/esm/styles/prism'
+'use client'
+
+/**
+ * components/common/MarkdownCodeBlock.tsx
+ * Markdown 代码块外壳（语言标签 + 复制按钮 + 内容）。
+ *
+ * 体积优化（2026-12）：
+ *   语法高亮器（react-syntax-highlighter + Prism 语言包）拆到
+ *   MarkdownCodeHighlight.tsx，并通过 next/dynamic（ssr:false）按需加载：
+ *   - 首屏输出纯 <pre><code>，内容不丢、SEO 正常；
+ *   - 客户端挂载后才下载高亮器，题面首屏不再被 600KB+ 的高亮器拖住。
+ */
+import { useSyncExternalStore } from 'react'
+import dynamic from 'next/dynamic'
 import SampleDataBlock from './SampleDataBlock'
 import CopyButton from './CopyButton'
+
+const MarkdownCodeHighlight = dynamic(() => import('./MarkdownCodeHighlight'), {
+  ssr: false,
+  loading: () => null,
+})
 
 // 视为「纯文本/数据块」的语言标识（洛谷/Hydro 题面常见 ```plain）
 // 这些代码块不需要语法高亮工具栏，应与题面样例输入/输出一致
 const PLAIN_LANGS = new Set(['plain', 'plaintext', 'text', 'txt', 'output', 'sample', 'console'])
-
-// 按需注册 Prism 语言包，避免加载全部 ~280 种语言（包体积从 2.19MB 降至 ~200KB）
-// 项目实际只展示 OJ 相关的 8 种语言；text/plaintext 不注册，PrismLight 自动降级为纯文本
-import cpp from 'react-syntax-highlighter/dist/esm/languages/prism/cpp'
-import c from 'react-syntax-highlighter/dist/esm/languages/prism/c'
-import python from 'react-syntax-highlighter/dist/esm/languages/prism/python'
-import java from 'react-syntax-highlighter/dist/esm/languages/prism/java'
-import javascript from 'react-syntax-highlighter/dist/esm/languages/prism/javascript'
-import typescript from 'react-syntax-highlighter/dist/esm/languages/prism/typescript'
-import go from 'react-syntax-highlighter/dist/esm/languages/prism/go'
-import rust from 'react-syntax-highlighter/dist/esm/languages/prism/rust'
-
-SyntaxHighlighter.registerLanguage('cpp', cpp)
-SyntaxHighlighter.registerLanguage('c', c)
-SyntaxHighlighter.registerLanguage('python', python)
-SyntaxHighlighter.registerLanguage('java', java)
-SyntaxHighlighter.registerLanguage('javascript', javascript)
-SyntaxHighlighter.registerLanguage('typescript', typescript)
-SyntaxHighlighter.registerLanguage('go', go)
-SyntaxHighlighter.registerLanguage('rust', rust)
 
 const LANGUAGE_LABELS: Record<string, string> = {
   cpp: 'C++',
@@ -46,47 +43,13 @@ const LANGUAGE_LABELS: Record<string, string> = {
   plaintext: 'Text',
 }
 
-/** VS 浅色主题：去掉自带灰底，交给外壳控制 */
-const CODE_THEME = {
-  ...vs,
-  'code[class*="language-"]': {
-    ...vs['code[class*="language-"]'],
-    background: 'transparent',
-    fontFamily: 'var(--font-mono)',
-    fontSize: '0.8125rem',
-    lineHeight: '1.7',
-    color: '#1f2328',
-  },
-  'pre[class*="language-"]': {
-    ...vs['pre[class*="language-"]'],
-    background: 'transparent',
-    fontFamily: 'var(--font-mono)',
-    fontSize: '0.8125rem',
-    lineHeight: '1.7',
-    margin: 0,
-    padding: 0,
-    border: 'none',
-    boxShadow: 'none',
-  },
-}
-
 function languageLabel(lang: string): string {
   const key = (lang || 'text').toLowerCase()
-  // 别名归一化（与 highlighterLanguage 保持一致）
   if (key === 'c++' || key === 'cxx' || key === 'cc') return 'C++'
   if (key === 'py' || key === 'python3') return 'Python'
   if (key === 'js') return 'JavaScript'
   if (key === 'ts') return 'TypeScript'
   return LANGUAGE_LABELS[key] || 'Text'
-}
-
-function highlighterLanguage(lang: string): string {
-  const key = (lang || 'text').toLowerCase()
-  if (key === 'c++' || key === 'cxx' || key === 'cc') return 'cpp'
-  if (key === 'py' || key === 'python3') return 'python'
-  if (key === 'js') return 'javascript'
-  if (key === 'ts') return 'typescript'
-  return key || 'text'
 }
 
 /** 是否是纯文本/数据块（走 SampleDataBlock 而不是代码高亮） */
@@ -97,7 +60,14 @@ function isPlainLang(lang: string): boolean {
 
 export default function MarkdownCodeBlock({ language, code }: { language: string; code: string }) {
   const label = languageLabel(language)
-  const hlLang = highlighterLanguage(language)
+  // 用 useSyncExternalStore 判断「是否已在客户端」：SSR 快照为 false（输出纯文本），
+  // 客户端快照为 true（升级为高亮版本）。比 useEffect + setState 更符合 React 的并发语义，
+  // 也避免 react-hooks/set-state-in-effect 规则告警。
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  )
 
   // 题面里的纯文本/数据块（```plain 等）：走 SampleDataBlock 与样例输入输出一致
   if (isPlainLang(language)) {
@@ -116,34 +86,13 @@ export default function MarkdownCodeBlock({ language, code }: { language: string
         />
       </div>
       <div className="markdown-code-body">
-        <SyntaxHighlighter
-          style={CODE_THEME}
-          language={hlLang}
-          PreTag="div"
-          showLineNumbers={code.split('\n').length >= 8}
-          lineNumberStyle={{
-            minWidth: '2.25em',
-            paddingRight: '1em',
-            color: '#8b949e',
-            userSelect: 'none',
-          }}
-          customStyle={{
-            margin: 0,
-            padding: 0,
-            background: 'transparent',
-            fontSize: '0.8125rem',
-            lineHeight: 1.7,
-          }}
-          codeTagProps={{
-            style: {
-              fontFamily: 'var(--font-mono)',
-              fontSize: '0.8125rem',
-              lineHeight: 1.7,
-            },
-          }}
-        >
-          {code}
-        </SyntaxHighlighter>
+        {mounted ? (
+          <MarkdownCodeHighlight language={language} code={code} />
+        ) : (
+          <pre className="markdown-code-fallback">
+            <code>{code}</code>
+          </pre>
+        )}
       </div>
     </div>
   )

@@ -1536,6 +1536,16 @@ pre {
   text-shadow: none !important;
 }
 
+/* 高亮器按需加载前的纯文本回退（SSR 输出，保证内容可见且不抖动） */
+.markdown-body .markdown-code-fallback {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.7;
+  white-space: pre;
+  overflow-x: auto;
+}
+
 /* 列表样式：直接应用到原生 ul/ol/li 标签，不依赖 .markdown-* 类名
    原因：MarkdownContent 组件用 react-markdown 渲染，输出的是原生 ul/ol/li
    标签（不带 className），原 .markdown-ul/.markdown-ol/.markdown-li 规则
