@@ -536,6 +536,8 @@ sudo bash scripts/bt-deploy.sh --yes --no-build
 > **结论（2026-12 实测，已投产）**：这条链路可行且是当前推荐路径。
 > 证据：GitHub 上 `CI`（verify）与 `Release Image #1` 全部通过（构建+推送 4m21s），
 > 服务器执行 `bt-deploy.sh --image <ref>` 部署成功；**此后服务器不再执行 `docker build`**。
+> 镜像仓库已切到**阿里云 ACR 个人版**（`Release Image #12` 推送成功、服务器拉取部署成功）：
+> 实测 GHCR 跨境拉取只有 **0.08 MB/s**（1GB 镜像约 3.5 小时），ACR 走国内节点通常快一个数量级，详见下方「阿里云 ACR 个人版」。
 >
 > 为什么必须这样：`docker build` 不受 compose `mem_limit` 约束，4G 内存机器跑 `next build`
 > 时峰值可达数 GB，reclaim 不动就进入 swap 抖动——sshd / nginx / 宝塔面板全部无响应，
@@ -597,15 +599,15 @@ sudo bash scripts/bt-deploy.sh --image <ref> --yes
 3. 「访问凭证」设置**固定密码**（不是阿里云登录密码）；
 4. **Registry Host 以控制台仓库详情页的「仓库地址」为准**，个人版现在有两种域名格式：
 
-   | 类型                   | 示例                                                          | 说明                                           |
-   | ---------------------- | ------------------------------------------------------------- | ---------------------------------------------- |
-   | 新版个人版（实例域名） | `crpi-7tjcyc6vsunkke18.cn-guangzhou.personal.cr.aliyuncs.com` | 带 `crpi-` 实例 ID，**直接复制控制台里的地址** |
-   | 旧版 / 通用域名        | `registry.cn-guangzhou.aliyuncs.com`                          | 部分老实例仍可用                               |
+   | 类型                   | 示例                                                      | 说明                                           |
+   | ---------------------- | --------------------------------------------------------- | ---------------------------------------------- |
+   | 新版个人版（实例域名） | `crpi-xxxxxxxxxxxx.cn-guangzhou.personal.cr.aliyuncs.com` | 带 `crpi-` 实例 ID，**直接复制控制台里的地址** |
+   | 旧版 / 通用域名        | `registry.cn-guangzhou.aliyuncs.com`                      | 部分老实例仍可用                               |
 
    仓库地址形如 `<Registry Host>/<命名空间>/<仓库名>`，拆成三个变量填写：
 
    ```
-   REGISTRY          = crpi-7tjcyc6vsunkke18.cn-guangzhou.personal.cr.aliyuncs.com
+   REGISTRY          = crpi-xxxxxxxxxxxx.cn-guangzhou.personal.cr.aliyuncs.com
    IMAGE_NAMESPACE   = dsoj
    IMAGE_NAME        = dsoj
    ```
@@ -613,7 +615,7 @@ sudo bash scripts/bt-deploy.sh --image <ref> --yes
 5. GitHub 配置（Settings → Secrets and variables → Actions）：
 
    ```
-   Variables: REGISTRY=crpi-7tjcyc6vsunkke18.cn-guangzhou.personal.cr.aliyuncs.com
+   Variables: REGISTRY=crpi-xxxxxxxxxxxx.cn-guangzhou.personal.cr.aliyuncs.com
               IMAGE_NAMESPACE=dsoj
               IMAGE_NAME=dsoj
               MIRROR_REGISTRY=ghcr.io          # 可选，保底
@@ -628,16 +630,31 @@ sudo bash scripts/bt-deploy.sh --image <ref> --yes
 6. 服务器**一次性登录**（私有仓库需要，之后凭证持久化在 `/root/.docker/config.json`）：
 
    ```bash
-   docker login crpi-7tjcyc6vsunkke18.cn-guangzhou.personal.cr.aliyuncs.com -u <阿里云账号>
+   docker login crpi-xxxxxxxxxxxx.cn-guangzhou.personal.cr.aliyuncs.com -u <阿里云账号>
    ```
 
 7. 部署（把 `sha-xxxxxxx` 换成 Release Image 输出的那个）：
 
    ```bash
-   sudo bash scripts/bt-deploy.sh --image crpi-7tjcyc6vsunkke18.cn-guangzhou.personal.cr.aliyuncs.com/dsoj/dsoj:sha-xxxxxxx --yes
+   sudo bash scripts/bt-deploy.sh --image crpi-xxxxxxxxxxxx.cn-guangzhou.personal.cr.aliyuncs.com/dsoj/dsoj:sha-xxxxxxx --yes
    ```
 
 > 个人版免费但有限额（仓库数 / 拉取次数，以控制台「概览」为准）；建议在 ACR 设置「保留最近 N 个 tag」的清理规则，释放空间。
+
+#### 已跑通记录（2026-12，`Release Image #12`）
+
+- 配置：`REGISTRY=crpi-xxxxxxxxxxxx.cn-guangzhou.personal.cr.aliyuncs.com`、`IMAGE_NAMESPACE=dsoj`、`IMAGE_NAME=dsoj`；
+- 结果：`docker/build-push-action` 推送成功，ACR 出现 `sha-<7位>` 与 `latest` 标签；
+- 服务器 `bt-deploy.sh --image <host>/dsoj/dsoj:sha-xxxxxxx --yes` 拉取并部署成功。
+
+落地过程中踩到三个坑，均已修复并加了校验（后人不要回退）：
+
+| 报错                                                           | 根因                                                     | 修复                                                    |
+| -------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------- |
+| `push access denied, repository does not exist`                | 镜像名默认 `dashan-oj`，与 ACR 仓库 `dsoj` 不一致        | 新增 `IMAGE_NAME` 变量（默认 `dashan-oj`）              |
+| 路径出现 `.../dsoj/dsoj/dsoj/dsoj`                             | `REGISTRY` 填了完整仓库地址（带命名空间/仓库名）         | 工作流校验 `REGISTRY` 只能是域名，带 `/` 直接 fail-fast |
+| `unknown manifest class for application/vnd.oci.empty.v1+json` | buildx 默认附加 provenance/SBOM 证明清单，ACR 个人版不认 | `release.yml` 设 `provenance: false` / `sbom: false`    |
+| 登录报 Unauthorized（没有具体原因）                            | 凭据缺失或放错位置（Variables 而非 Secrets）             | 新增「校验仓库凭据」步骤，直接指出缺哪个 Secret         |
 
 ### 工作流行为（`.github/workflows/release.yml`）
 

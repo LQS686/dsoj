@@ -439,6 +439,7 @@ Prisma 的 MongoDB 连接器不支持 relation filter（官方文档明确「On 
 | GitHub `Release Image #1`（构建并推送）                | ✅ 通过，构建+推送 4m21s（总计 4m59s）                  |
 | 服务器 `bt-deploy.sh --image <ref>` 部署               | ✅ 成功（真实环境验证）                                 |
 | 服务器构建缓存                                         | 不再产生，可 `docker builder prune -af` 一次性回收数 GB |
+| 阿里云 ACR 推送（`Release Image #12`，2026-12）        | ✅ 成功；服务器从 ACR 拉取并部署                        |
 
 ### 13.3 组成
 
@@ -459,6 +460,34 @@ Prisma 的 MongoDB 连接器不支持 relation filter（官方文档明确「On 
 ### 13.5 与源码构建的关系
 
 两条路径并存、互不影响：日常升级用 `--image`；首次部署或 Actions 不可用时用 `bash scripts/bt-deploy.sh --yes`（源码构建，带资源守卫、构建前预检与垃圾回收，见《部署资源保护》）。
+
+### 13.6 国内镜像仓库：阿里云 ACR 已投产（2026-12）
+
+**背景**：GHCR 跨境拉取实测 **0.08 MB/s**（1GB 镜像约 3.5 小时），完全不可用；公共 GHCR 代理（nju 502 / DaoCloud token 403）也不稳定。
+
+**结论**：改用阿里云 ACR 个人版（免费）作为主仓库，服务器从国内拉取；GHCR 可通过 `MIRROR_REGISTRY` 保留一份保底。
+
+**最终配置**（GitHub → Settings → Secrets and variables → Actions）：
+
+```
+Variables: REGISTRY=crpi-xxxxxxxxxxxx.<region>.personal.cr.aliyuncs.com   # 只填域名
+           IMAGE_NAMESPACE=dsoj
+           IMAGE_NAME=dsoj                                               # 与 ACR 仓库名一致
+           MIRROR_REGISTRY=ghcr.io                                       # 可选，双推保底
+Secrets:   REGISTRY_USERNAME / REGISTRY_PASSWORD                         # 必须放 Secrets
+           MIRROR_USERNAME / MIRROR_PASSWORD                             # 可选
+```
+
+**过程中修掉的四个问题**（都已加校验，不要回退）：
+
+| 报错                                                           | 根因                                              | 修复                                |
+| -------------------------------------------------------------- | ------------------------------------------------- | ----------------------------------- |
+| `push access denied, repository does not exist`                | 镜像名默认 `dashan-oj`，与 ACR 仓库 `dsoj` 不一致 | 新增 `IMAGE_NAME` 变量              |
+| 路径重复成 `.../dsoj/dsoj/dsoj/dsoj`                           | `REGISTRY` 填了完整仓库地址                       | 工作流校验 `REGISTRY` 只能是域名    |
+| `unknown manifest class for application/vnd.oci.empty.v1+json` | buildx 默认附加 provenance/SBOM 清单，ACR 不认    | `provenance: false` / `sbom: false` |
+| 登录 Unauthorized 无细节                                       | 凭据缺失或放在 Variables                          | 新增「校验仓库凭据」fail-fast 步骤  |
+
+**部署**：`sudo bash scripts/bt-deploy.sh --image <ACR host>/dsoj/dsoj:sha-xxxxxxx --yes`（服务器首次需 `docker login <ACR host>`）。
 
 ---
 

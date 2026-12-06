@@ -125,11 +125,11 @@ ENCRYPTION_KEY=
 
 **推荐（按环境选择脚本）：**
 
-| 场景        | 命令                                                                                                                                                                                                                   |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 生产发布    | **GitHub Actions 构建镜像 → 服务器只拉取**：`sudo bash scripts/bt-deploy.sh --image <registry>/<ns>/dashan-oj:sha-xxxxxxx --yes`（服务器零构建，推荐；详见 [docs/BT_DEPLOY.md](docs/BT_DEPLOY.md) 的「生产发布」一节） |
-| WSL / Linux | `docker compose up -d --build`（已有数据库）；首次部署请按下方手动流程先同步数据库                                                                                                                                     |
-| 宝塔面板    | `sudo bash scripts/bt-deploy.sh https://你的域名`（自动构建、启动前同步数据库、健康检查，详见 [docs/BT_DEPLOY.md](docs/BT_DEPLOY.md)）                                                                                 |
+| 场景        | 命令                                                                                                                                                                                                                                    |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 生产发布    | **GitHub Actions 构建镜像（阿里云 ACR 已投产）→ 服务器只拉取**：`sudo bash scripts/bt-deploy.sh --image <registry>/<ns>/<name>:sha-xxxxxxx --yes`（服务器零构建，推荐；详见 [docs/BT_DEPLOY.md](docs/BT_DEPLOY.md) 的「生产发布」一节） |
+| WSL / Linux | `docker compose up -d --build`（已有数据库）；首次部署请按下方手动流程先同步数据库                                                                                                                                                      |
+| 宝塔面板    | `sudo bash scripts/bt-deploy.sh https://你的域名`（自动构建、启动前同步数据库、健康检查，详见 [docs/BT_DEPLOY.md](docs/BT_DEPLOY.md)）                                                                                                  |
 
 手动部署：
 
@@ -302,7 +302,7 @@ Route → withApi.public|auth|admin|systemAdmin|classRole
 - **列表页 SSR** — `/contests`、`/training`、`/rank`、`/classes`、`/submissions` 首屏改为服务端取数（客户端视图接收 `initial` 并跳过首屏重复请求），首屏不再先出骨架；筛选/翻页/无限滚动/socket 刷新语义不变
 - **告警 webhook（可选）** — `ALERT_WEBHOOK_URL` 配置后每分钟巡检「沙箱未启用 / Redis 不可用 / 队列积压 / 任务长期未 ACK」，同规则 15 分钟冷却，payload 带 `text` 兼容飞书/Slack
 - **编译期沙箱** — g++ 编译同样在 bwrap 内执行，堵住 `#include "/app/.env"` 把密钥编进编译错误回显的旁路
-- **GitHub Actions 构建镜像** — `.github/workflows/release.yml` 在 GitHub 构建并推送镜像（默认 GHCR，可切腾讯云 TCR/阿里云 ACR），服务器用 `bt-deploy.sh --image <ref>` 只拉取，彻底避开 `next build` 的内存峰值；CI 只跑校验，不再重复构建镜像
+- **GitHub Actions 构建镜像** — `.github/workflows/release.yml` 在 GitHub 构建并推送镜像（默认 GHCR；阿里云 ACR 个人版已实测投产，GHCR 跨境拉取仅 0.08MB/s），服务器用 `bt-deploy.sh --image <ref>` 只拉取，彻底避开 `next build` 的内存峰值；支持 `IMAGE_NAME` 与双推（`MIRROR_REGISTRY`），CI 只跑校验
 - **API 响应压缩** — 自定义 server 下 `/api/*` JSON 此前是明文传输，现已按 `Accept-Encoding` 做 gzip（实测 5,292B → 928B，−82%），`API_GZIP=off` 可关闭
 - **题面首屏瘦身** — Markdown 代码高亮器（react-syntax-highlighter + Prism）改为按需加载且只保留 cpp/c/python，SSR 输出纯文本回退，首屏不再下载高亮器
 - **作业计时定稿** — 切后台/本地 IDE 写代码照常计入；切题、关标签、关浏览器、离页走显式暂停（无延迟）；断网/休眠/崩溃由 socket 断开兜底（约 20–45s），恢复后继续；Web Lock 防后台冻结；同作业只允许一道题在计时
