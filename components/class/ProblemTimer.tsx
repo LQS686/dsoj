@@ -102,20 +102,28 @@ export default function ProblemTimer({
   const completedRef = useRef(false)
   const endedRef = useRef(false)
   const activeRef = useRef(active)
+  // 最近一次精确用时（停表后重复触发 finalize 时不能把存档覆盖成更小的值）
+  const lastElapsedRef = useRef(0)
+  const finalizedRef = useRef(false)
 
   const currentElapsed = () =>
     baseMsRef.current + (runningRef.current ? Math.max(0, Date.now() - baseAtRef.current) : 0)
 
-  const saveLocal = (closed: boolean) => {
+  const saveLocal = (closed: boolean, elapsedOverride?: number) => {
+    const now = Date.now()
+    const elapsed = Math.round(elapsedOverride ?? currentElapsed())
+    lastElapsedRef.current = Math.max(lastElapsedRef.current, elapsed)
     writeSnapshot(assignmentId, problemId, {
-      elapsedMs: currentElapsed(),
-      at: Date.now(),
-      ...(closed ? { closedAt: Date.now() } : {}),
+      // 正常关闭/离开必须用「关闭瞬间」的精确值，不能等定时器：
+      // 否则会退回上一次上报/存档的时刻（表现为停在附近而不是精确停止）
+      elapsedMs: elapsed,
+      at: now,
+      ...(closed ? { closedAt: now } : {}),
     })
   }
 
-  const report = async (isPaused: boolean) => {
-    const elapsedMs = Math.round(currentElapsed())
+  const report = async (isPaused: boolean, elapsedOverride?: number) => {
+    const elapsedMs = Math.round(elapsedOverride ?? currentElapsed())
     try {
       const res = await fetchWithCookie(urlRef.current, {
         method: 'POST',
@@ -182,6 +190,7 @@ export default function ProblemTimer({
           ? snap.elapsedMs + (snap.closedAt ? 0 : Math.max(0, Date.now() - snap.at))
           : 0
         baseMsRef.current = Math.max(serverElapsed, localElapsed)
+        lastElapsedRef.current = baseMsRef.current
         baseAtRef.current = Date.now()
         setDisplayMs(baseMsRef.current)
         setLoading(false)
@@ -253,11 +262,17 @@ export default function ProblemTimer({
   // 页面关闭/离开：写 closedAt + 立即上报（keepalive）
   useEffect(() => {
     const finalize = () => {
-      if (completedRef.current) return
+      if (completedRef.current || finalizedRef.current) return
+      finalizedRef.current = true
+      // 先取精确用时再停表：顺序反了会丢掉「上次同步之后」的这一段；
+      // 已经停表（切题）则沿用最近一次精确值，避免重复 finalize 覆盖成更小值
+      const elapsed = runningRef.current
+        ? currentElapsed()
+        : Math.max(lastElapsedRef.current, currentElapsed())
       runningRef.current = false
-      saveLocal(true)
+      saveLocal(true, elapsed)
       queueMicrotask(() => {
-        void report(true)
+        void report(true, elapsed)
       })
     }
     window.addEventListener('pagehide', finalize)
@@ -283,10 +298,11 @@ export default function ProblemTimer({
         void report(false)
       })
     } else {
+      const elapsed = currentElapsed()
       runningRef.current = false
-      saveLocal(true)
+      saveLocal(true, elapsed)
       queueMicrotask(() => {
-        void report(true)
+        void report(true, elapsed)
       })
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
