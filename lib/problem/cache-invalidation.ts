@@ -24,5 +24,7 @@ export function clearProblemCache(problemId: string) {
   cache.deleteByPrefix(CacheKeys.problem.stats(problemId))
   cache.deleteByPrefix(CacheKeys.problem.tags())
   cache.deleteByPrefix(CacheKeys.problem.adminListSnapshot())
+  // 公共题库列表整页缓存（problem:list）：题目变更后 20s 内的列表也应立即刷新
+  cache.deleteByPrefix(CacheKeys.problem.listPrefix())
   cache.deleteByPrefix(CacheKeys.problem.byIdOrNumberPrefix())
 }

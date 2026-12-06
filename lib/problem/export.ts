@@ -5,6 +5,7 @@
 import { prisma } from '@/lib/prisma'
 import type { Prisma } from '@prisma/client'
 import { getMongoRoClient } from '@/lib/mongodb/client'
+import { cache } from '@/lib/cache'
 
 /** 转义正则特殊字符，防止用户输入被当作正则语法 */
 function escapeRegex(s: string): string {
@@ -127,6 +128,27 @@ export async function listPublicProblems(filter: {
     }
   }
 
+  // 整页结果缓存 20s：
+  //   - 分页分支除了 findMany+count，还要对本页 20 道题做两次 groupBy 聚合（提交数 / AC 数），
+  //     是列表接口最重的一段；
+  //   - 题目列表与统计变化不频繁，20s 陈旧度可接受；
+  //   - numbers 分支（竞赛按题号加题）必须实时，不走缓存。
+  return cache.get(
+    'problem:list',
+    [page, pageSize, search || '', difficulty || '', tag || ''],
+    () => queryPublicProblemPage(page, pageSize, search, difficulty, tag),
+    { ttl: 20_000 }
+  )
+}
+
+/** 公共题库列表的实际查询（由 listPublicProblems 的缓存包裹） */
+async function queryPublicProblemPage(
+  page: number,
+  pageSize: number,
+  search?: string,
+  difficulty?: string,
+  tag?: string
+): Promise<ListPublicProblemsResult> {
   const where: Prisma.ProblemWhereInput = { visibility: 'public' }
   if (search) {
     // 关键词匹配覆盖题号 / 标题 / 来源 / 难度 / 标签，便于快速筛选同类题目

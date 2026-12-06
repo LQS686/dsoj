@@ -17,10 +17,11 @@ import { judgeQueue } from '@/lib/judge/queue'
 import { isRedisQueueDriver } from '@/lib/judge/queue-driver'
 import { getStreamStats } from '@/lib/judge/stream-queue'
 import { getSandboxMode } from '@/lib/judge/sandbox'
-import { cache } from '@/lib/cache'
+import { cache, getCacheStats } from '@/lib/cache'
 import { getUserFromRequest } from '@/lib/auth'
 import { getCachedUser } from '@/lib/api/handler'
 import { isSystemAdmin } from '@/lib/permissions'
+import { getJudgeMetrics } from '@/lib/observability/judge-metrics'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -154,6 +155,55 @@ export async function GET(req: NextRequest) {
     'gauge',
     cache.size()
   )
+
+  // 缓存命中率：只有 entries 数看不出「是否真的命中」，按层区分才能定位
+  // 「Redis 挂了」或「key 设计导致永远 miss」。
+  {
+    const stats = getCacheStats()
+    metric(
+      lines,
+      'app_cache_hits_total',
+      'Cache hits since process start',
+      'counter',
+      stats.l1Hits,
+      {
+        layer: 'l1',
+      }
+    )
+    metric(
+      lines,
+      'app_cache_hits_total',
+      'Cache hits since process start',
+      'counter',
+      stats.redisHits,
+      { layer: 'l2' }
+    )
+    metric(
+      lines,
+      'app_cache_misses_total',
+      'Cache misses since process start',
+      'counter',
+      stats.misses
+    )
+  }
+
+  // 判题耗时直方图（分编译 / 总耗时）：日志给单次细节，这里给趋势与分位
+  {
+    const jm = getJudgeMetrics()
+    for (const [name, hist, help] of [
+      ['judge_job_duration_seconds', jm.total, 'Total judge duration (compile + run)'],
+      ['judge_compile_duration_seconds', jm.compile, 'Compile phase duration'],
+    ] as const) {
+      lines.push(`# HELP ${name} ${help}`)
+      lines.push(`# TYPE ${name} histogram`)
+      for (const b of hist.buckets) {
+        const le = typeof b.le === 'number' ? String(b.le) : '+Inf'
+        lines.push(`${name}_bucket{le="${le}"} ${b.count}`)
+      }
+      lines.push(`${name}_count ${hist.count}`)
+      lines.push(`${name}_sum ${hist.sum.toFixed(6)}`)
+    }
+  }
 
   // 沙箱是否真的启用：0 表示选手程序只受 ulimit 限制（可读源码/联网），生产应该是 1
   metric(

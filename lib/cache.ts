@@ -25,6 +25,28 @@ const REDIS_KEY_PREFIX = 'appcache:'
  */
 const INVALIDATE_CHANNEL = 'dsoj:cache:invalidate'
 
+/**
+ * 命中统计（供 /api/metrics 使用）。
+ *
+ * 为什么需要：缓存是否真的生效，只看 entries 数量看不出来——大量请求仍然
+ * 穿透到 DB 时 entries 也可能是满的。按层区分 L1/L2 才能定位「Redis 挂了」
+ * 或「key 设计导致永远 miss」。
+ */
+interface CacheCounters {
+  l1Hits: number
+  redisHits: number
+  misses: number
+}
+const counters: CacheCounters = (() => {
+  const g = globalThis as typeof globalThis & { __cacheCounters?: CacheCounters }
+  if (!g.__cacheCounters) g.__cacheCounters = { l1Hits: 0, redisHits: 0, misses: 0 }
+  return g.__cacheCounters
+})()
+
+export function getCacheStats(): CacheCounters & { entries: number } {
+  return { ...counters, entries: cache.size() }
+}
+
 interface InvalidateMessage {
   op: 'del' | 'prefix' | 'clear'
   key?: string
@@ -310,6 +332,7 @@ class Cache {
     // L1 内存
     const cached = this.storage.get(key)
     if (cached && cached.expiry > now) {
+      counters.l1Hits++
       this.storage.delete(key)
       this.storage.set(key, cached)
       return cached.value as T
@@ -318,9 +341,11 @@ class Cache {
     // L2 Redis（多实例共享）
     const fromRedis = await this.getRedis<T>(key)
     if (fromRedis !== undefined) {
+      counters.redisHits++
       this.setMemory(key, fromRedis, ttl)
       return fromRedis
     }
+    counters.misses++
 
     // PERF-05 singleflight：缓存 miss 时复用同 key 的 in-flight Promise，避免并发重复回源
     const inflightPromise = this.inflight.get(key)

@@ -526,3 +526,60 @@ Prisma 的 MongoDB 连接器不支持 relation filter（官方文档明确「On 
 - 通知列表未 `select`，且 `count` 调了两次（total/unread），可并成一次；
 - 题目搜索用 `contains insensitive`（无索引），万级题量后再考虑 Mongo text index；
 - `/api/metrics` 缺 cache hit/miss 与判题耗时直方图。
+
+---
+
+## 十五、性能收尾：题库列表缓存 / 通知查询 / 缓存与判题指标（2026-12）
+
+### 15.1 公共题库列表整页缓存（20s）
+
+**问题**：分页分支除了 `findMany + count`，还要对本页 20 道题做**两次 `groupBy` 聚合**（提交数 / AC 数）
+用于实时校准计数——这是列表接口最重的一段，而题库列表又是最高频页面。
+
+**做法**：结果整体进 `cache.get('problem:list', [page, pageSize, search, difficulty, tag])`，TTL 20s；
+`numbers` 分支（竞赛按题号加题）**不走缓存**，必须实时。
+
+**失效**：`clearProblemCache()` 增加 `deleteByPrefix('problem:list')`，题目创建/更新/删除、测点变更后立即失效。
+
+**实测**（WSL，3 次连续请求）：
+
+| 指标                               | 结果                              |
+| ---------------------------------- | --------------------------------- |
+| `app_cache_misses_total`           | 0 → 1（首请求回源，后两次命中）   |
+| `app_cache_hits_total{layer="l1"}` | 0 → 2                             |
+| 新建题目后立即搜索                 | ✅ 立刻出现在列表里（缓存已失效） |
+
+> 关于「给题目搜索加 text index」：**没有采纳**。MongoDB text index 对中文按空格/标点分词，
+> 「二分」无法命中「二分查找」（整串是一个 token），加索引反而会让中文搜索变差。
+> 保持 `contains` 语义 + 列表缓存是当前数据规模下的更优解；等题量到万级且需要真正的分词搜索时，
+> 应该引入 Atlas Search / Elasticsearch，而不是 Mongo text index。
+
+### 15.2 通知列表字段白名单
+
+`listNotifications` 的 `findMany` 增加显式 `select`（id/type/title/content/link/isRead/createdAt），
+避免未来模型新增字段时被自动带进列表响应；两个 `count`（total / unread）走 `(userId,isRead)` 与
+`(userId,createdAt)` 索引，保留并行执行。
+
+### 15.3 缓存命中与判题耗时指标
+
+| 指标                                          | 类型      | 说明                           |
+| --------------------------------------------- | --------- | ------------------------------ |
+| `app_cache_hits_total{layer="l1"\|"l2"}`      | counter   | L1 内存命中 / Redis 命中       |
+| `app_cache_misses_total`                      | counter   | 回源次数（配合 hits 算命中率） |
+| `judge_job_duration_seconds_bucket/count/sum` | histogram | 判题总耗时（编译 + 运行）      |
+| `judge_compile_duration_seconds_*`            | histogram | 编译阶段耗时                   |
+
+实现要点：
+
+- 计数器挂在 `globalThis`（Next 多模块实例共享一份），进程重启清零；
+- 直方图只保留固定桶（0.1/0.25/0.5/1/2/3/5/10/20/30/60 + Inf），内存恒定为 O(桶数)，不保存单条样本；
+- **Prometheus 的 `_bucket` 是累积语义**，内部只记「首个命中桶」，输出时做前缀和（否则分位会算错）；
+- 超出 60s 的样本只计入 `count/sum` 与 `+Inf` 桶。
+
+**实测**：跑完三套冒烟后 `judge_job_duration_seconds_count=2`、`sum=5.286s`，`judge_compile_duration_seconds_count=2`；
+`tests/judge-metrics.test.ts` 5 例覆盖累积语义、+Inf、超最大桶、非法输入、桶单调性。
+
+### 15.4 仍剩一项
+
+`motion`（约 348KB raw）在 `/rank`、题目页、设置页与错误边界里静态引入，只用于淡入/列表动画。
+替换成 CSS 动画需要逐页做视觉回归，本轮未动；建议在浏览器可用时用 Playwright 截图对比后再改。

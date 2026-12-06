@@ -10,6 +10,7 @@ import { COMPILE_STATE_MESSAGES } from './types'
 import type { ResultState } from './types'
 import { join } from 'path'
 import { logger } from '@/lib/logger'
+import { recordJudgeTiming } from '@/lib/observability/judge-metrics'
 import { emitJudgeProgress } from '@/lib/websocket/server'
 import { SubmissionStatus } from '@/lib/constants/submission-status'
 import { materializeTestCaseToDisk, cleanupMaterializedTestCase } from './testcase-loader'
@@ -932,6 +933,11 @@ export async function executeJudge(
   }
 
   const endTime = Date.now()
+  // 记录到进程内直方图（供 /api/metrics 输出分位）：日志给单次细节，指标给趋势
+  recordJudgeTiming({
+    totalMs: endTime - startTime,
+    compileMs: compileEndMs - startTime,
+  })
   logger.info(`评测耗时`, {
     submissionId: job.submissionId,
     duration: endTime - startTime,

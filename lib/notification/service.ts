@@ -35,6 +35,16 @@ export async function listNotifications(
       orderBy: { createdAt: 'desc' },
       skip: (page - 1) * pageSize,
       take: pageSize,
+      // 列表只需要这几个字段：显式 select，避免未来新增的大字段被带进列表响应
+      select: {
+        id: true,
+        type: true,
+        title: true,
+        content: true,
+        link: true,
+        isRead: true,
+        createdAt: true,
+      },
     }),
     prisma.notification.count({ where }),
     prisma.notification.count({ where: { userId: filter.userId, isRead: false } }),
