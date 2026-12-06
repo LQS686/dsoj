@@ -23,7 +23,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { useDeferredEffect } from '@/hooks/useDeferredEffect'
 import { Clock, CheckCircle2, PauseCircle } from 'lucide-react'
-import { fetchWithCookie } from '@/lib/api/base'
+import { fetchWithCookie, getCsrfTokenFromCookie } from '@/lib/api/base'
+import { CSRF_CONSTANTS } from '@/lib/security/csrf-constants'
+import { acquireAppSocket, releaseAppSocket } from '@/hooks/socket-client'
+import type { Socket } from 'socket.io-client'
 import { logger } from '@/lib/logger'
 
 export interface ProblemTimerProgress {
@@ -100,6 +103,8 @@ export default function ProblemTimer({
   const firstRunRef = useRef(true)
   // 本地收到 progress 的时刻，用于 1s tick 平滑推进显示
   const syncedAtRef = useRef(0)
+  // 全局 socket（与提交/通知共用一条连接），用于「断线兜底暂停」的会话绑定
+  const socketRef = useRef<Socket | null>(null)
 
   useEffect(() => {
     activeRef.current = active
@@ -133,6 +138,49 @@ export default function ProblemTimer({
       // 计时失败不应阻断作答，仅记录
       logger.warn('ProblemTimer callTiming failed', { action, err: String(err) })
     }
+  }
+
+  /**
+   * 正常关闭/离开页面时的暂停：普通 fetch 可能在页面销毁时被取消，
+   * 而 sendBeacon 无法携带接口必需的 X-CSRF-Token，因此用 keepalive fetch。
+   */
+  const pauseKeepalive = () => {
+    const url = baseUrlRef.current
+    if (!url) return
+    const body = JSON.stringify({ action: 'pause' })
+    const token = getCsrfTokenFromCookie()
+    if (token) {
+      try {
+        void fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            [CSRF_CONSTANTS.HEADER]: token,
+          },
+          body,
+          credentials: 'include',
+          keepalive: true,
+        }).catch((err) => {
+          logger.warn('ProblemTimer keepalive pause failed', { err: String(err) })
+        })
+        return
+      } catch {
+        // fetch 同步异常时退回下方异步路径
+      }
+    }
+    void fetchWithCookie(url, { method: 'POST', body, keepalive: true }).catch((err) => {
+      logger.warn('ProblemTimer pause fallback failed', { err: String(err) })
+    })
+  }
+
+  /** 告诉服务端「本标签正在做这道题」：断线时按断开时刻暂停计时 */
+  const bindTiming = () => {
+    socketRef.current?.emit('timing:bind', { assignmentId, problemId })
+  }
+
+  /** 切题 / 离页：解除绑定（没有其它标签绑着这道题时才真正暂停） */
+  const unbindTiming = () => {
+    socketRef.current?.emit('timing:unbind', { assignmentId, problemId })
   }
 
   const fetchProgress = async () => {
@@ -195,6 +243,7 @@ export default function ProblemTimer({
       // 不再要求「页面可见」：学生可能在后台标签页打开题目，随后去 Dev-C++ 写代码
       if (activeRef.current && !isCompletedRef.current && !assignmentEndedRef.current) {
         await callTiming('start')
+        bindTiming()
       }
     }
     void init()
@@ -205,7 +254,96 @@ export default function ProblemTimer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [classId, assignmentId, problemId])
 
-  // 卸载：不暂停计时（后台/关页都算时间）；仅当切到另一道题时由 active 变更处理暂停
+  // 正常操作（关标签/关浏览器/离开题目页）：显式解绑并暂停，**无延迟**。
+  // 异常断开（断网/休眠/崩溃/强杀）由服务端在 socket disconnect 时兜底暂停。
+  useEffect(() => {
+    const handlePageHide = () => {
+      unbindTiming()
+      if (!isCompletedRef.current) pauseKeepalive()
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', handlePageHide)
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', handlePageHide)
+      }
+      // React 卸载（SPA 切页/切题）同样立即解绑并暂停
+      unbindTiming()
+      if (!isCompletedRef.current) pauseKeepalive()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [classId, assignmentId, problemId])
+
+  // bfcache 返回（前进/后退回到该页）：恢复计时并重新绑定
+  useEffect(() => {
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return
+      if (isCompletedRef.current || assignmentEndedRef.current) return
+      void callTiming('start')
+      bindTiming()
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pageshow', handlePageShow)
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pageshow', handlePageShow)
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [classId, assignmentId, problemId])
+
+  // 全局 socket：重连后重新 start + bind（断线期间服务端已暂停）
+  useEffect(() => {
+    const socket = acquireAppSocket()
+    socketRef.current = socket
+
+    const handleConnect = () => {
+      if (isCompletedRef.current || assignmentEndedRef.current) return
+      if (!activeRef.current) return
+      // 重连属于「异常断开后的恢复」：重新开始累计并绑定
+      void callTiming('start')
+      bindTiming()
+    }
+    socket.on('connect', handleConnect)
+
+    // 首次挂载时 socket 可能已经连接（全局单例），不会再有 connect 事件：
+    // 此时补一次绑定，否则「打开页面就开始计时」不会登记在线会话。
+    if (
+      socket.connected &&
+      activeRef.current &&
+      !isCompletedRef.current &&
+      !assignmentEndedRef.current
+    ) {
+      bindTiming()
+    }
+
+    return () => {
+      socket.off('connect', handleConnect)
+      unbindTiming()
+      socketRef.current = null
+      releaseAppSocket()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [classId, assignmentId, problemId])
+
+  // Web Lock 保活：持有锁的标签不会被浏览器冻结/丢弃，
+  // 保证「浏览器后台写代码」时 socket 与心跳都保持在线的
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('locks' in navigator) || !navigator.locks) return
+    const controller = new AbortController()
+    navigator.locks
+      .request(
+        `dsoj:assignment-timer:${assignmentId}:${problemId}`,
+        { signal: controller.signal },
+        () => new Promise<void>(() => {})
+      )
+      .catch(() => {
+        // 浏览器不支持/被拒绝时静默降级，不影响计时
+      })
+    return () => controller.abort()
+  }, [assignmentId, problemId])
 
   // 30 秒心跳：只刷新「最后活跃时间」（诊断用）。
   // 计时不依赖心跳，浏览器把后台定时器节流/休眠也不会丢时间。
@@ -246,16 +384,18 @@ export default function ProblemTimer({
       return
     }
     if (active) {
-      // false → true：刷新进度并恢复计时
+      // false → true：刷新进度并恢复计时 + 重新绑定会话
       void (async () => {
         await fetchProgress()
         if (!isCompletedRef.current && !assignmentEndedRef.current) {
           await callTiming('start')
+          bindTiming()
         }
       })()
     } else {
-      // true → false：暂停计时（保留 displayMs 不变，由后续 effect 清理 interval）
+      // true → false：切到另一道题，立即暂停并解绑（无延迟）
       if (!isCompletedRef.current) {
+        unbindTiming()
         void callTiming('pause')
       }
     }

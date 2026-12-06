@@ -635,3 +635,45 @@ Prisma 的 MongoDB 连接器不支持 relation filter（官方文档明确「On 
 
 > 语义变化提醒：现在「打开过题目但一直没 AC」的时间会持续累计，直到作业结束（`endTime`）。
 > 这是「实际投入时间」的应有语义，也让"挂机刷时长"变得没有意义（时间只会更多，不会更少）。
+
+### 16.5 定稿：在线会话 + 显式暂停（socket 兜底）
+
+在 16.1–16.4 的基础上，按「只在这些事件暂停」的最终规则补齐了**异常断开**的兜底：
+
+| 事件                               | 暂停方式                                         | 延迟                             |
+| ---------------------------------- | ------------------------------------------------ | -------------------------------- |
+| 切到同页另一道题（`active=false`） | 客户端显式 `pause` + `timing:unbind`             | 无                               |
+| 关闭标签 / 关闭浏览器              | `pagehide` → `timing:unbind` + keepalive `pause` | 无                               |
+| 离开作业题目页（SPA 卸载）         | 组件卸载 → `timing:unbind` + `pause`             | 无                               |
+| 作业结束                           | 服务端截到 `endTime`                             | 无                               |
+| 首次 AC                            | `finalizeTiming` 冻结                            | 无                               |
+| **断网 / 休眠 / 崩溃 / 强杀**      | 服务端 socket `disconnect` → `pause`             | Socket.IO ping 超时（约 20–45s） |
+
+实现要点：
+
+- `lib/class/timing-sessions.ts`：维护 `socketId ⇄ (userId, assignmentId, problemId)` 绑定；
+  - `timing:bind`：登记绑定，并**暂停同一作业里其它正在计时的题**（多标签也只允许一道题在计时）；
+  - `timing:unbind` / `disconnect`：只有当**最后一个**绑定该题的 socket 消失时才 `pauseTiming`
+    （同一道题开两个标签时，关一个不会误停）；
+  - 纯内存注册表，进程重启后由客户端重新 bind 恢复，不影响正确性。
+- `lib/websocket/server.ts`：新增 `timing:bind` / `timing:unbind` 事件（JWT 认证 + ObjectId 校验），
+  断线时调用 `unbindAllForSocket` 结算。
+- `components/class/ProblemTimer.tsx`：
+  - 正常操作走显式暂停（`pagehide` + 组件卸载 + 切题），**无延迟**；
+  - `pageshow`（bfcache 返回）与 socket 重连后自动 `start` + `bind`；
+  - 持有 **Web Lock**（`navigator.locks`）防止后台标签被浏览器冻结/丢弃，
+    保证「后台写代码」时 socket 一直在线；
+  - 心跳保留但只做诊断，不参与计时判断。
+
+**明确取舍**：断网期间（含离线写代码）**不计时**，恢复连接后从当前时刻继续累计；
+这样「异常断开」与「网络波动」都不需要额外判断，行为可预期。
+
+### 16.6 验证（socket 断线兜底）
+
+| 用例                                   | 结果                                                                      |
+| -------------------------------------- | ------------------------------------------------------------------------- |
+| 单测 `tests/assignment-timing.test.ts` | ✅ 9 例（墙钟累计、暂停恢复、结束截断、AC 冻结/幂等）                     |
+| 单测 `tests/timing-sessions.test.ts`   | ✅ 5 例（切题暂停、同题双标签不误停、显式解绑、断线结算、重绑不重复暂停） |
+| WSL 真实 socket：bind → 断开           | ✅ `isPaused=true`，按断开时刻结算（2559ms）                              |
+| WSL 真实 socket：重连 + start + bind   | ✅ 恢复计时，累计 2559ms → 5122ms                                         |
+| 三套运行时冒烟                         | ✅ 21 + 13 + 14                                                           |

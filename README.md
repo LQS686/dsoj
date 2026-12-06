@@ -305,7 +305,7 @@ Route → withApi.public|auth|admin|systemAdmin|classRole
 - **GitHub Actions 构建镜像** — `.github/workflows/release.yml` 在 GitHub 构建并推送镜像（默认 GHCR，可切腾讯云 TCR/阿里云 ACR），服务器用 `bt-deploy.sh --image <ref>` 只拉取，彻底避开 `next build` 的内存峰值；CI 只跑校验，不再重复构建镜像
 - **API 响应压缩** — 自定义 server 下 `/api/*` JSON 此前是明文传输，现已按 `Accept-Encoding` 做 gzip（实测 5,292B → 928B，−82%），`API_GZIP=off` 可关闭
 - **题面首屏瘦身** — Markdown 代码高亮器（react-syntax-highlighter + Prism）改为按需加载且只保留 cpp/c/python，SSR 输出纯文本回退，首屏不再下载高亮器
-- **作业计时改为墙钟语义** — 切到浏览器后台 / 用本地 IDE 写代码的时间照常计入（不再 visibilitychange 暂停，也不再按「90s 无心跳」截断）；切题仍暂停，作业结束按 endTime 截断
+- **作业计时定稿** — 切后台/本地 IDE 写代码照常计入；切题、关标签、关浏览器、离页走显式暂停（无延迟）；断网/休眠/崩溃由 socket 断开兜底（约 20–45s），恢复后继续；Web Lock 防后台冻结；同作业只允许一道题在计时
 - **题库列表缓存 + 指标补全** — 公共题库列表整页缓存 20s（含两次 groupBy 聚合）并在题目变更时失效；`/api/metrics` 新增缓存命中率（L1/L2）与判题/编译耗时直方图
 - **部署抗假死** — 构建期资源守卫（内存/磁盘低于阈值即中止构建，必要时重启 docker 终止）+ 部署前资源预检（`--check`）+ 构建前后 Docker 垃圾回收（`scripts/deploy/disk-hygiene.sh`），面向 4G 内存 / 40G 小盘服务器\n- **回归脚本** — `scripts/verify/`：`runtime-smoke.mjs`（22 项）、`split-queue-smoke.mjs`（13 项）、`sandbox-smoke.mjs`（9 项）
 
