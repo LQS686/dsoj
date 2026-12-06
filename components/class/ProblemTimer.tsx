@@ -13,6 +13,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useDeferredEffect } from '@/hooks/useDeferredEffect'
 import { Clock, CheckCircle2 } from 'lucide-react'
 import { fetchWithCookie } from '@/lib/api/base'
+import { acquireAppSocket, releaseAppSocket } from '@/hooks/socket-client'
 import { logger } from '@/lib/logger'
 
 export interface ProblemTimerProgress {
@@ -250,34 +251,59 @@ export default function ProblemTimer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // AC 停止：轮询服务端，一旦出现 completedAt 立即停表、冻结显示并上报
+  // AC 停止：直接用判题结果推送（submission:update），不再轮询。
+  // - 事件里 status=AC、problemId 匹配 → 立即停表；
+  // - 只有服务端确实冻结（completedAt）才停，避免把「练习提交 AC」误判为作业完成；
+  // - socket 重连时补查一次，覆盖断网期间 AC（推送丢失）的情况。
   useEffect(() => {
-    const id = setInterval(async () => {
-      if (completedRef.current || !runningRef.current) return
+    if (!active) return
+    const socket = acquireAppSocket()
+
+    const stopIfCompleted = async () => {
+      if (completedRef.current) return
       try {
         const res = await fetchWithCookie(urlRef.current, { method: 'GET' })
         const data = await res.json()
         const p = data?.data?.progress as ProblemTimerProgress | null
-        if (p?.completedAt && !completedRef.current) {
-          const elapsedAtStop = currentElapsed()
-          completedRef.current = true
-          finalizedRef.current = true
-          runningRef.current = false
-          const finalMs = p.finalTimeMs ?? p.timeElapsedMs ?? elapsedAtStop
-          baseMsRef.current = finalMs
-          lastElapsedRef.current = finalMs
-          setDisplayMs(finalMs)
-          setCompleted(true)
-          saveLocal(false, elapsedAtStop)
-          void report(true, elapsedAtStop)
-        }
+        if (!p?.completedAt || completedRef.current) return
+        const elapsedAtStop = runningRef.current
+          ? currentElapsed()
+          : Math.max(lastElapsedRef.current, currentElapsed())
+        completedRef.current = true
+        finalizedRef.current = true
+        runningRef.current = false
+        const finalMs = p.finalTimeMs ?? p.timeElapsedMs ?? elapsedAtStop
+        baseMsRef.current = finalMs
+        lastElapsedRef.current = finalMs
+        setDisplayMs(finalMs)
+        setCompleted(true)
+        saveLocal(false, finalMs)
+        void report(true, elapsedAtStop)
       } catch {
-        // 断网时忽略，恢复后会由轮询/上报补上
+        // 断网：等 socket 重连或下一次上报再判断
       }
-    }, AC_POLL_MS)
-    return () => clearInterval(id)
+    }
+
+    const onSubmission = (data: { problemId?: string; status?: string }) => {
+      if (data?.status !== 'AC') return
+      if (data.problemId !== problemId) return
+      void stopIfCompleted()
+    }
+    const onConnect = () => {
+      void stopIfCompleted()
+    }
+
+    socket.on('submission:update', onSubmission)
+    socket.on('connect', onConnect)
+    if (socket.connected) void stopIfCompleted()
+
+    return () => {
+      socket.off('submission:update', onSubmission)
+      socket.off('connect', onConnect)
+      releaseAppSocket()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [problemId, active])
 
   // 联网恢复：立即补报当前累计值
   useEffect(() => {
