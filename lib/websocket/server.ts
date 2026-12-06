@@ -64,17 +64,9 @@ const ALLOWED_EVENT_TYPES = [
   'leave',
   'watchSubmission',
   'unwatchSubmission',
-  // 作业计时在线会话：bind 成功后开始计时，unbind/断线时暂停
-  'timing:bind',
-  'timing:unbind',
   'ping',
   'pong',
 ] as const
-
-/** 校验 24 位十六进制 ObjectId（socket 入参必须做格式校验，避免把任意字符串塞进查询） */
-function isHexObjectId(value: unknown): value is string {
-  return typeof value === 'string' && /^[a-f0-9]{24}$/i.test(value)
-}
 
 function submissionRoom(submissionId: string) {
   return `submission:${submissionId}`
@@ -411,57 +403,6 @@ export function initWebSocketServer(httpServer: HTTPServer) {
       logger.info(`❌ 客户端断开: ${socket.id}, 原因: ${reason}`)
 
       connectedClients.delete(socket.id)
-      // 断网/休眠/崩溃/强杀：按断开时刻结算该 socket 绑定的计时会话
-      // （正常关闭会先走显式 pause/unbind，这里是异常路径的兜底）
-      void import('@/lib/class/timing-sessions')
-        .then((m) => m.unbindAllForSocket(socket.id))
-        .catch((err) => logger.warn('[timing] 断线结算失败', { error: String(err) }))
-    })
-
-    /**
-     * 作业计时：绑定当前题目。
-     * 同一作业只允许一道题在计时（开新题自动暂停其它题，跨标签也生效）。
-     */
-    socket.on('timing:bind', (data: { assignmentId?: string; problemId?: string }) => {
-      void (async () => {
-        const client = connectedClients.get(socket.id)
-        if (!client?.isAuthenticated || !client.userId) {
-          socket.emit('error', { event: 'timing:bind', message: '请先认证' })
-          return
-        }
-        const assignmentId = data?.assignmentId
-        const problemId = data?.problemId
-        if (!isHexObjectId(assignmentId) || !isHexObjectId(problemId)) {
-          socket.emit('error', { event: 'timing:bind', message: '参数不合法' })
-          return
-        }
-        const { bindTimingSession } = await import('@/lib/class/timing-sessions')
-        await bindTimingSession(socket.id, {
-          userId: client.userId,
-          assignmentId,
-          problemId,
-        })
-      })().catch((err) => logger.error('❌ 处理 timing:bind 错误:', err))
-    })
-
-    /**
-     * 作业计时：解绑（切题 / 关闭标签 / 离开题目页时由客户端显式发送）。
-     * 仅当没有其它标签还绑着这道题时才真正暂停。
-     */
-    socket.on('timing:unbind', (data: { assignmentId?: string; problemId?: string }) => {
-      void (async () => {
-        const client = connectedClients.get(socket.id)
-        if (!client?.isAuthenticated || !client.userId) return
-        const assignmentId = data?.assignmentId
-        const problemId = data?.problemId
-        if (!isHexObjectId(assignmentId) || !isHexObjectId(problemId)) return
-        const { unbindTimingSession } = await import('@/lib/class/timing-sessions')
-        await unbindTimingSession(socket.id, {
-          userId: client.userId,
-          assignmentId,
-          problemId,
-        })
-      })().catch((err) => logger.error('❌ 处理 timing:unbind 错误:', err))
     })
 
     socket.on('error', (error) => {
